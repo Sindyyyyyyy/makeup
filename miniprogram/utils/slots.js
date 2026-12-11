@@ -138,6 +138,25 @@ function isSlotExpired(dateStr, endTime, now) {
   return cur.getHours() * 60 + cur.getMinutes() >= end;
 }
 
+// 该时段是否已经**开始**（dateStr 为 YYYY-MM-DD；startTime 为 'HH:MM'；now 缺省取设备当前时间）
+//
+// 「开始时间即截止」：晚上 18:00-21:00 的时段，过了 18:00 顾客端就显示「已超时」，
+// 不能再约——临时约对化妆师不利（只剩一两小时，妆造根本做不完）。
+//
+// 它和 isSlotExpired（按**结束**时刻）是两件事，别混用：
+//   isSlotExpired → 这个时段已经结束（后台课程表用它判断这一格翻篇了）
+//   isSlotStarted  → 这个时段已经开始（顾客端用它判断还能不能约）
+// 后台的规则按化妆师的决定保持不变（仍按结束时间），只有顾客端按开始时间。
+function isSlotStarted(dateStr, startTime, now) {
+  const start = toMinutes(startTime);
+  if (start === null) return false;
+  const cur = now || new Date();
+  const today = formatDate(cur);
+  if (dateStr < today) return true;
+  if (dateStr > today) return false;
+  return cur.getHours() * 60 + cur.getMinutes() >= start;
+}
+
 function formatDate(d) {
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -188,5 +207,6 @@ module.exports = {
   buildSlotRows,
   formatDate,
   isSlotExpired,
+  isSlotStarted,
   computeWeekDates,
 };

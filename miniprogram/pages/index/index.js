@@ -2,8 +2,8 @@
 // 按身份渲染两套完全不同的界面：顾客看预约课表，化妆师看管理后台。
 // 视图模式由 utils/role.js 的 currentMode() 判定（admin_token 与 admin_mode 分离）。
 const {
-  SLOT_DEFS, SLOT_NAME_MAP, SLOT_ORDER, computeWeekDates, isSlotExpired,
-  buildSlotRows, normalizeSlotTimes, resolveSlotTime, isCustomTime, formatRange,
+  SLOT_DEFS, SLOT_NAME_MAP, SLOT_ORDER, computeWeekDates, isSlotStarted, toMinutes,
+  buildSlotRows, normalizeSlotTimes, resolveSlotTime, isCustomTime, formatRange, formatDate,
 } = require('../../utils/slots.js');
 const { emptyForm, toForm, missingFields, sameForm, sameList, fetchedAt, markFetched, clearFetched } = require('../../utils/profileInfo');
 const { currentMode, syncTabBar, setMode } = require('../../utils/role.js');
@@ -104,7 +104,23 @@ Page({
     // tabBar 页面每次切回来都会触发 onShow。60 秒内且本地无变更时直接跳过，
     // 避免反复切 tab 每次都打两次云函数。下拉刷新仍可强制拉取。
     const fresh = Date.now() - (this._loadedAt || 0) < LOAD_TTL;
-    if (this._dirty || !this._loadedAt || !fresh) this.loadAll();
+    if (this._dirty || !this._loadedAt || !fresh) {
+      this.loadAll();
+    } else {
+      // 没重拉的话，内存里的课表可能已经旧了（切走的这段时间里某个时段开始了），
+      // 本地重算一次并把到点翻转的定时器重新挂上。
+      this.applyTimeGuard();
+      this.scheduleGuard();
+    }
+  },
+
+  onHide() {
+    // 切走 tab / 退到后台：停掉定时器，回前台再挂
+    this.clearGuard();
+  },
+
+  onUnload() {
+    this.clearGuard();
   },
 
   // ============ 语言 ============
@@ -176,6 +192,72 @@ Page({
   nextWeek() {
     this.applyWeek(this.data.weekOffset + 1);
     this.loadAll();
+  },
+
+  // ============ 时段开始时间守卫 ============
+  // 页面停留期间时段会自己「开始」（顾客 17:00 打开首页，18:00 那一格还停在
+  // 「可约」）。这里按**开始时刻**在本地把还能约的格子换成「已超时」，到点自动翻转，
+  // **不发云函数调用** —— 只刷新显示状态。
+  //
+  // 只管顾客端。后台课程表按化妆师的决定仍按**结束**时间判断「时段已过」，
+  // 两边规则不同是刻意的，不要在这里去动后台。
+
+  // 把「已经开始、但还停在可约/暂未开放/已占」的格子换成「已超时」。
+  // 顺序和 loadSchedule 建格子时一致（我的 > 已过期 > 其他），
+  // 所以「我的」和「时段已过」两种不会被这里改掉。
+  applyTimeGuard() {
+    const grid = this.data.grid;
+    const weekDates = this.data.weekDates;
+    if (!grid.length || !weekDates.length) return;
+    let changed = false;
+    const next = grid.map((row) => row.map((cell, d) => {
+      if (!cell) return cell;
+      if (cell.status !== 'available' && cell.status !== 'locked' && cell.status !== 'taken') return cell;
+      const day = weekDates[d];
+      if (!day || !isSlotStarted(day.date, cell.tStart)) return cell;
+      changed = true;
+      return { ...cell, status: 'expired' };
+    }));
+    if (changed) this.setData({ grid: next });
+  },
+
+  // 定时到点重算：找出今天最近的、还没开始的时段开始时刻，到点再算一次。
+  // 只排一个定时器（不是轮询），算完重新挂上，所以切走页面/长时间停留都不会漏。
+  scheduleGuard() {
+    this.clearGuard();
+    if (this.data.adminMode) return;
+    const grid = this.data.grid;
+    const weekDates = this.data.weekDates;
+    if (!grid.length || !weekDates.length) return;
+    const now = new Date();
+    const today = formatDate(now);
+    let nextAt = null;
+    grid.forEach((row) => row.forEach((cell, d) => {
+      if (!cell) return;
+      if (cell.status !== 'available' && cell.status !== 'locked' && cell.status !== 'taken') return;
+      const day = weekDates[d];
+      if (!day || day.date !== today) return;
+      const start = toMinutes(cell.tStart);
+      if (start === null) return;
+      // 分钟数交给 Date 归一化（1080 分 = 次日 18:00，正好等于 18:00）
+      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, start, 0, 0);
+      const ms = at.getTime();
+      if (ms <= now.getTime()) return; // 已经开始的交给 applyTimeGuard
+      if (nextAt === null || ms < nextAt) nextAt = ms;
+    }));
+    if (nextAt === null) return;
+    this._guardTimer = setTimeout(() => {
+      this._guardTimer = null;
+      this.applyTimeGuard();
+      this.scheduleGuard();
+    }, Math.max(0, nextAt - now.getTime()) + 50);
+  },
+
+  clearGuard() {
+    if (this._guardTimer) {
+      clearTimeout(this._guardTimer);
+      this._guardTimer = null;
+    }
   },
 
   // ============ 加载数据 ============
@@ -263,10 +345,13 @@ Page({
           continue;
         }
 
-        // 当天已过结束时刻的时段同样不可预约（如上午 10 点不能再约 09:30-11:30）。
-        // 结束时刻取这一格的有效时间（配置里的值，不是写死的整数小时）。
+        // 当天已过**开始**时刻的时段同样不可预约：晚上 18:00-21:00 的时段过了 18:00
+        // 就显示「已超时」，不能再约——临时约对化妆师不利（只剩一两小时，妆造做不完）。
+        // 注意判的是**开始**时刻而不是结束时刻：按结束时刻判的话，20:00 还能约
+        // 18:00-21:00，等于让顾客在时段进行中临时下单。
+        // 开始时刻取这一格的有效时间（配置里的值，不是写死的整数小时）。
         // 只是前端体验，服务端 createBooking 还会再校验一次。
-        if (isSlotExpired(day.date, eff.end)) {
+        if (isSlotStarted(day.date, eff.start)) {
           grid[s][d] = { status: 'expired', slotState: null, time, tStart: eff.start, tEnd: eff.end, custom };
           continue;
         }
@@ -288,6 +373,9 @@ Page({
     }
     // 行标题上的时间用全局配置
     this.setData({ grid, myBookings, slots: buildSlotRows(slotTimes) });
+    // 挂上「到点自动翻成已超时」的定时器（顾客 17:00 打开页面，18:00 那一格
+    // 会自己变成「已超时」，不用等她下拉刷新）
+    this.scheduleGuard();
     this._loadedAt = Date.now();
     this._dirty = false;
   },

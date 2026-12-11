@@ -187,7 +187,24 @@ Client-only enforcement would be worthless here, so `createBooking` re-checks se
 
 **入口**：后台首页「时间管理」→ `pages/adminSlots`（六个 `<picker mode="time">`，保存走 `adminSlotTimes{action:'set'}`）；单日覆盖在后台首页的课程表里点格子 → 弹窗「改这天」→ `adminSlotTimes{action:'setDate'|'clearDate'}`。两处都是**就地打补丁**，不重拉整周。
 
-**读取路径不额外花云函数调用**：配置跟着 `listWeekSchedule`（顾客端）和 `adminListSlots`（后台）一起回来，`slotTimes` 字段。过期判定（`createBooking` / `sweepOverdue` / 前端 `isSlotExpired`）一律用**有效结束时间**，`SLOT_END_HOUR` 那套写死的整数小时已经删掉了——顺带修掉一个老 bug：旧规则上午 11:00 就过期，实际时段到 11:30，白白少卖半小时。
+**读取路径不额外花云函数调用**：配置跟着 `listWeekSchedule`（顾客端）和 `adminListSlots`（后台）一起回来，`slotTimes` 字段。`SLOT_END_HOUR` 那套写死的整数小时已经删掉了——顺带修掉一个老 bug：旧规则上午 11:00 就过期，实际时段到 11:30，白白少卖半小时。
+
+### 开始时间即截止（顾客端）vs 结束时间翻篇（后台）
+
+**两端的过期判定故意不一样，别互相「统一」：**
+
+| 判据 | 含义 | 谁在用 |
+|---|---|---|
+| `isSlotStarted(date, start)` —— 按**开始**时刻 | 这个时段**已经开始**，不能再约 | 顾客端首页（`pages/index`）+ 服务端 `createBooking` |
+| `isSlotExpired(date, end)` —— 按**结束**时刻 | 这个时段**已经结束**，这一格翻篇了 | 后台课程表（`components/scheduleGrid`）+ `sweepOverdue` 结算 |
+
+- 顾客端的规矩：**过了开始时间就是「已超时」**。晚上 18:00-21:00 的时段，18:00 一到顾客端就显示「已超时」，不能再约——理由是**临时约对化妆师不利**（只剩一两小时，妆造根本做不完）。以前按结束时刻判，20:00 还能约 18:00-21:00，等于允许在时段进行中临时下单。
+- 服务端 `createBooking` 必须用**同一个**判据（开始时刻）兜底，否则旧页面/改系统时间仍能下单。文案 `MSG.slotStarted`。
+- `sweepOverdue` 仍按**结束**时刻自动结算（pending 自动拒绝、confirmed 自动完成）——预约在时段结束前一直是有效的。
+- 顾客端格子状态顺序：`我的` > `时段已过`（整日过去）> `已超时`（已开始）> `已占`/`暂未开放`/`可约`。**「我的」优先级最高**：已经约了的人过了开始时间也仍然看得到那一单（还要能取消、看详情）。
+- 文案：`L.index.slotExpired` = 「已超时」/「Timed out」（顾客端）；后台的「时段已过」是另一套文案，别混用。
+- 页面停留期间时段会自己开始：首页用**一个精确定时器**（不是轮询）到点本地重算，把还能约的格子翻成「已超时」——`applyTimeGuard()` / `scheduleGuard()` / `clearGuard()`，**不发云函数调用**；`onHide`/`onUnload` 要停掉定时器。
+- 后台课程表**按化妆师的决定保持按结束时间判断**（她说「只改顾客端，后台照旧」）。所以后台可能显示「开放中」而顾客端已显示「已超时」——这是已知且接受的差异，不要偷偷改成一致。
 
 ### Booking slot lifecycle
 

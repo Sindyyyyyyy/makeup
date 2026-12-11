@@ -104,7 +104,7 @@ const MSG = {
     badDate: '日期格式不正确',
     badSlot: '无效时段',
     pastDate: '不能预约已过去的日期',
-    slotExpired: (slot) => `该时段（${slot}）已过时，无法预约`,
+    slotStarted: (slot) => `该时段（${slot}）已开始，无法预约`,
     styleTooLong: (n) => `妆造名称不能超过 ${n} 个字`,
     nameRequired: '请填写姓名',
     nameTooLong: (n) => `昵称不能超过 ${n} 个字`,
@@ -125,7 +125,7 @@ const MSG = {
     badDate: 'Invalid date format',
     badSlot: 'Invalid time slot',
     pastDate: 'Cannot book a date in the past',
-    slotExpired: (slot) => `This slot (${slot}) has already passed`,
+    slotStarted: (slot) => `This slot (${slot}) has already started`,
     styleTooLong: (n) => `Style name cannot exceed ${n} characters`,
     nameRequired: 'Please enter a name',
     nameTooLong: (n) => `Nickname cannot exceed ${n} characters`,
@@ -332,17 +332,18 @@ exports.main = async (event, context) => {
     return { success: false, message: msg.pastDate };
   }
 
-  // 禁止预约当天已过结束时刻的时段（如上午 10 点不能再约 09:30-11:30）。
-  // 前端也会置灰，但客户端能绕过，必须服务端兜底。
-  // 结束时刻来自配置（这一天的有效时间段），不再是写死的整数小时。
+  // 禁止预约当天已过**开始**时刻的时段：晚上 18:00-21:00 的时段过了 18:00
+  // 就不能再约（临时约对化妆师不利，只剩一两小时妆造根本做不完）。
+  // 前端也会置灰，但客户端能绕过（改系统时间、旧页面），必须服务端兜底。
+  // 开始时刻来自配置（这一天的有效时间段），不是写死的整数小时。
   const slotTimes = await readSlotTimes();
   const effTime = effectiveTime(slotTimes, date, slot);
   const slotRange = rangeOf(effTime);
   const now = beijingNow();
-  const endMinutes = toMinutes(effTime.end);
-  if (endMinutes !== null && date === now.date
-      && now.hour * 60 + now.minute >= endMinutes) {
-    return { success: false, message: msg.slotExpired(slotRange) };
+  const startMinutes = toMinutes(effTime.start);
+  if (startMinutes !== null && date === now.date
+      && now.hour * 60 + now.minute >= startMinutes) {
+    return { success: false, message: msg.slotStarted(slotRange) };
   }
 
   const cleanName = String(name).trim();

@@ -270,7 +270,7 @@ const DICT = {
       slotAvailable: 'Open',
       slotMine: 'Mine',
       slotTaken: 'Booked',
-      slotExpired: 'Passed',
+      slotExpired: 'Timed out',
       slotPast: '🚫 Slot over',
       slotLocked: '🔒 Not open',
       myBookings: 'My Bookings',
