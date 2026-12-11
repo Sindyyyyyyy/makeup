@@ -44,6 +44,24 @@
   padding: 12rpx 0;
 }
 
+/* 区块 */
+.section {
+  margin-bottom: 36rpx;
+}
+.section-title {
+  font-size: 30rpx;
+  font-weight: 600;
+  color: #C95B7C;
+  margin-bottom: 8rpx;
+}
+.section-sub {
+  font-size: 22rpx;
+  color: #999;
+  line-height: 1.6;
+  margin-bottom: 16rpx;
+}
+
+/* 默认日程 */
 .time-list {
   background: #FFFFFF;
   border-radius: 24rpx;
@@ -63,14 +81,12 @@
   color: #C95B7C;
   margin-bottom: 16rpx;
 }
-.time-fields {
+/* 一段时间范围：开始 — 结束 — 删除 */
+.range-line {
   display: flex;
   align-items: center;
   gap: 12rpx;
-}
-.time-tag {
-  font-size: 24rpx;
-  color: #999;
+  margin-bottom: 16rpx;
 }
 .time-dash {
   color: #CCC;
@@ -87,30 +103,176 @@
   border-radius: 12rpx;
   padding: 14rpx 20rpx;
 }
-
-.override-tip {
-  margin-top: 20rpx;
-  font-size: 22rpx;
-  color: #F57F17;
-  background: #FFF8E1;
-  border: 2rpx solid #FFE082;
+.range-del {
+  margin-left: auto;
+  color: #C95B7C;
+  font-size: 24rpx;
+  padding: 8rpx 12rpx;
+}
+.range-add {
+  border: 2rpx dashed #FFB6C8;
+  color: #C95B7C;
   border-radius: 12rpx;
-  padding: 16rpx;
+  text-align: center;
+  padding: 14rpx 0;
+  font-size: 24rpx;
+  margin-top: 8rpx;
+}
+
+/* 简易课程表 */
+.week-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #FFFFFF;
+  border-radius: 32rpx;
+  padding: 16rpx 24rpx;
+  margin-bottom: 16rpx;
+  box-shadow: 0 4rpx 12rpx rgba(201, 91, 124, 0.08);
+}
+.nav-btn {
+  color: #C95B7C;
+  font-size: 26rpx;
+  padding: 8rpx 16rpx;
+  font-weight: 500;
+}
+.week-label {
+  font-size: 28rpx;
+  color: #4A4A4A;
+  font-weight: 500;
+}
+
+.schedule {
+  background: #FFFFFF;
+  border-radius: 24rpx;
+  padding: 16rpx 12rpx;
+  margin-bottom: 16rpx;
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.04);
+}
+.row {
+  display: flex;
+  align-items: stretch;
+  margin-bottom: 8rpx;
+}
+.row:last-child { margin-bottom: 0; }
+.header-row {
+  border-bottom: 2rpx solid #F5E6EA;
+  padding-bottom: 12rpx;
+  margin-bottom: 16rpx;
+}
+.cell {
+  flex: 1;
+  text-align: center;
+  padding: 4rpx;
+  min-width: 0;
+}
+.time-label {
+  flex: 1.3;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  background: linear-gradient(135deg, #FFF0F4 0%, #FFE4EC 100%);
+  border-radius: 16rpx;
+  margin: 4rpx;
+  padding: 16rpx 4rpx;
+}
+.slot-name {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #C95B7C;
+}
+.date-header {
+  font-size: 22rpx;
+  color: #666;
+  padding: 8rpx 4rpx;
+}
+.dow { font-size: 22rpx; color: #999; }
+.date { font-size: 26rpx; font-weight: 600; color: #4A4A4A; margin-top: 2rpx; }
+.today-tag {
+  background: #C95B7C;
+  color: #FFF;
+  font-size: 18rpx;
+  border-radius: 8rpx;
+  padding: 2rpx 8rpx;
+  margin-top: 4rpx;
+  display: inline-block;
+}
+/* 一格里排当天这一段的各个时间段 */
+.slot-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4rpx;
+  padding: 4rpx;
+  min-height: 96rpx;
+}
+/* 三段的高度不一样：晚上通常不接妆 → 高度减半，上午/下午各加一半
+   （基准 96rpx → 上午/下午 144rpx、晚上 48rpx） */
+.part-morning .slot-cell,
+.part-afternoon .slot-cell {
+  min-height: 144rpx;
+}
+.part-evening .slot-cell {
+  min-height: 48rpx;
+}
+.range-chip {
+  background: linear-gradient(135deg, #FFF0F4 0%, #FFE4EC 100%);
+  border: 2rpx solid #FFB6C8;
+  border-radius: 12rpx;
+  padding: 6rpx 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+/* 那天单独调过：换个颜色 + 小钟 */
+.range-chip.custom {
+  background: linear-gradient(135deg, #FFF8E1 0%, #FFECB3 100%);
+  border-color: #FFD54F;
+}
+.chip-flag {
+  position: absolute;
+  top: 0;
+  right: 2rpx;
+  font-size: 18rpx;
+  line-height: 1;
+}
+.cell-time {
+  font-size: 18rpx;
+  line-height: 1.25;
+  font-weight: 600;
+  color: #C95B7C;
+}
+.range-chip.custom .cell-time { color: #E89508; }
+.range-empty {
+  font-size: 18rpx;
+  color: #CCC;
+  line-height: 1.25;
+}
+
+.foot-tip {
+  margin-top: 24rpx;
+  font-size: 22rpx;
+  color: #AAA;
   line-height: 1.6;
 }
 
+/* 按钮 */
 .btn-row {
   display: flex;
   gap: 20rpx;
-  margin-top: 36rpx;
+  margin-top: 24rpx;
 }
 .btn-save,
-.btn-restore {
+.btn-restore,
+.btn-cancel {
   flex: 1;
   text-align: center;
-  font-size: 30rpx;
+  font-size: 28rpx;
   border-radius: 44rpx;
-  padding: 22rpx 0;
+  padding: 20rpx 0;
 }
 .btn-save {
   background: linear-gradient(135deg, #C95B7C 0%, #E895A8 100%);
@@ -120,10 +282,50 @@
   background: #F5F5F5;
   color: #999;
 }
+.btn-cancel {
+  background: #F5F5F5;
+  color: #999;
+}
 
-.foot-tip {
-  margin-top: 24rpx;
-  font-size: 22rpx;
-  color: #AAA;
-  line-height: 1.6;
+/* 弹窗 */
+.modal-mask {
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  padding: 32rpx;
+}
+.modal {
+  background: #FFFFFF;
+  width: 100%;
+  max-width: 640rpx;
+  border-radius: 24rpx;
+  padding: 32rpx;
+  box-shadow: 0 8rpx 32rpx rgba(0, 0, 0, 0.15);
+}
+.modal-title {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #C95B7C;
+  text-align: center;
+}
+.modal-sub {
+  font-size: 24rpx;
+  color: #999;
+  text-align: center;
+  margin: 8rpx 0 24rpx;
+}
+.range-empty-tip {
+  font-size: 24rpx;
+  color: #BBB;
+  text-align: center;
+  padding: 16rpx 0;
+}
+.editor-actions {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 32rpx;
 }

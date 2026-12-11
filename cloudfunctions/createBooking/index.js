@@ -3,49 +3,25 @@ cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 
 const db = cloud.database();
 
-// 每天3个时段
-const SLOT_KEYS = ['morning', 'afternoon', 'evening'];
-
 // ============ 时段配置 ============
-// 时段的时间是数据不是代码：权威值在 timeSlots 集合的 _id='slot_times' 文档里。
-//   { morning:{start,end}, afternoon:{...}, evening:{...},
-//     overrides: { 'YYYY-MM-DD': { morning:{start,end} } } }
-// 有效时间 = overrides[date][slot] ?? 全局的 slot（单日覆盖优先）。
+// 权威值在 timeSlots 集合的 _id='slot_times' 文档里：
+//   {
+//     schedule: { morning:[{id,start,end}], afternoon:[...], evening:[...] },
+//     overrides: { '2026-12-12': { afternoon:[{id,start,end}] } },
+//     seq, updateTime
+//   }
+// 有效时间范围 = overrides[date][part] ?? schedule[part]（单日覆盖优先）。
 // 与 miniprogram/utils/slots.js 是同一套规则（两个目录不共享文件系统，只能各抄一份）。
+//
+// 预约的 slot 字段存的是**时间范围的 id**（默认日程里是 morning/afternoon/evening，
+// 后来新增的是 w1/w2…），不是时间段字符串——改了时间 id 不变，预约才不会掉。
 const CONFIG_DOC_ID = 'slot_times';
+const PART_KEYS = ['morning', 'afternoon', 'evening'];
 const DEFAULT_TIMES = {
   morning: { start: '09:30', end: '11:30' },
   afternoon: { start: '14:00', end: '17:00' },
   evening: { start: '18:00', end: '21:00' },
 };
-
-// 读配置文档。文档还不存在（第一次用）时退回默认值。
-async function readSlotTimes() {
-  try {
-    const res = await db.collection('timeSlots').doc(CONFIG_DOC_ID).get();
-    const d = res && res.data;
-    if (!d) return { ...DEFAULT_TIMES, overrides: {} };
-    const out = { overrides: (d.overrides && typeof d.overrides === 'object') ? d.overrides : {} };
-    SLOT_KEYS.forEach(k => {
-      const t = d[k];
-      out[k] = (t && t.start && t.end) ? { start: t.start, end: t.end } : { ...DEFAULT_TIMES[k] };
-    });
-    return out;
-  } catch (e) {
-    return { ...DEFAULT_TIMES, overrides: {} };
-  }
-}
-
-// 某一天某个时段的有效时间：单日覆盖优先，没有就用全局的
-function effectiveTime(times, date, slot) {
-  const ov = times.overrides[date] && times.overrides[date][slot];
-  return (ov && ov.start && ov.end) ? ov : times[slot];
-}
-
-// 时间段字符串：'HH:MM-HH:MM'（**一个**连字符，订阅消息靠 split('-')[0] 取开始时间）
-function rangeOf(t) {
-  return `${t.start}-${t.end}`;
-}
 
 // 'HH:MM' → 从 00:00 起的分钟数
 function toMinutes(hhmm) {
@@ -55,6 +31,153 @@ function toMinutes(hhmm) {
   const mi = Number(m[2]);
   if (h > 23 || mi > 59) return null;
   return h * 60 + mi;
+}
+
+function normHM(v) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || '').trim());
+  if (!m) return '';
+  return `${String(Number(m[1])).padStart(2, '0')}:${m[2]}`;
+}
+
+// 规整时间范围列表（认新旧两种形状）
+function normalizeRangeList(raw, fallbackId) {
+  const out = [];
+  if (Array.isArray(raw)) {
+    raw.forEach((r, i) => {
+      if (!r || typeof r !== 'object') return;
+      const start = normHM(r.start);
+      const end = normHM(r.end);
+      if (toMinutes(start) === null || toMinutes(end) === null) return;
+      out.push({ id: String(r.id || `${fallbackId}${i + 1}`), start, end });
+    });
+    return out;
+  }
+  if (raw && typeof raw === 'object') {
+    // 旧格式二：单个时间范围 {start,end}（旧 overrides 的形状）
+    if (raw.start || raw.end) {
+      const start = normHM(raw.start);
+      const end = normHM(raw.end);
+      if (toMinutes(start) !== null && toMinutes(end) !== null) {
+        out.push({ id: fallbackId, start, end });
+      }
+      return out;
+    }
+    // 旧格式一：{morning:{start,end}, ...}
+    PART_KEYS.forEach((k) => {
+      const t = raw[k];
+      if (!t || typeof t !== 'object') return;
+      const start = normHM(t.start);
+      const end = normHM(t.end);
+      if (toMinutes(start) === null || toMinutes(end) === null) return;
+      out.push({ id: k, start, end });
+    });
+  }
+  return out;
+}
+
+// 读配置文档并转成新结构（旧形状自动转换）
+function normalizeConfig(raw) {
+  const out = { schedule: {}, overrides: {}, seq: 0 };
+  if (!raw || typeof raw !== 'object') {
+    PART_KEYS.forEach(k => { out.schedule[k] = [{ id: k, ...DEFAULT_TIMES[k] }]; });
+    return out;
+  }
+  const hasSchedule = !!(raw.schedule && typeof raw.schedule === 'object');
+  const src = hasSchedule ? raw.schedule : raw;
+  PART_KEYS.forEach((k) => {
+    const list = normalizeRangeList(src[k], k);
+    if (list.length) {
+      out.schedule[k] = list;
+      return;
+    }
+    // 空数组 = 明确表示「这一段没有时间段」（当天不接单），要保留，
+    // 不能退回兜底默认值 —— 否则「只接上午」这种设置会被悄悄改回去。
+    if (hasSchedule && Array.isArray(src[k])) {
+      out.schedule[k] = [];
+      return;
+    }
+    // 配置文档里根本没有这一段 → 兜底默认值
+    out.schedule[k] = [{ id: k, ...DEFAULT_TIMES[k] }];
+  });
+  const ov = raw.overrides;
+  if (ov && typeof ov === 'object') {
+    Object.keys(ov).forEach((date) => {
+      const day = ov[date];
+      if (!day || typeof day !== 'object') return;
+      const clean = {};
+      PART_KEYS.forEach(k => {
+        if (!Object.prototype.hasOwnProperty.call(day, k)) return;
+        clean[k] = normalizeRangeList(day[k], k);
+      });
+      if (Object.keys(clean).length) out.overrides[date] = clean;
+    });
+  }
+  return out;
+}
+
+// 某一天某一段的有效时间范围（单日覆盖优先）
+function partRanges(cfg, date, part) {
+  const day = cfg.overrides && cfg.overrides[date];
+  if (day && Object.prototype.hasOwnProperty.call(day, part)) {
+    return Array.isArray(day[part]) ? day[part] : [];
+  }
+  return cfg.schedule[part] || [];
+}
+
+// 按 id 在某一天里找时间范围。返回 {part, range} 或 null。
+function findRangeById(cfg, date, id) {
+  if (!id) return null;
+  for (const k of PART_KEYS) {
+    const hit = partRanges(cfg, date, k).find(r => r.id === id);
+    if (hit) return { part: k, range: hit };
+  }
+  return null;
+}
+
+// 日期文档里的时段状态：旧的 {date, morning:{...}} 并进 windows 映射。
+// 旧时段名直接当 id 用 → 旧预约（bookings.slot='afternoon'）仍然对得上。
+function normalizeDayWindows(doc) {
+  const out = {};
+  if (!doc || typeof doc !== 'object') return out;
+  PART_KEYS.forEach((k) => {
+    const w = doc[k];
+    if (!w || typeof w !== 'object') return;
+    out[k] = {
+      open: !!w.open,
+      booked: !!w.booked,
+      done: !!w.done,
+      styles: Array.isArray(w.styles) ? w.styles : [],
+    };
+  });
+  const win = doc.windows;
+  if (win && typeof win === 'object') {
+    Object.keys(win).forEach((id) => {
+      const w = win[id];
+      if (!w || typeof w !== 'object') return;
+      out[id] = {
+        open: !!w.open,
+        booked: !!w.booked,
+        done: !!w.done,
+        styles: Array.isArray(w.styles) ? w.styles : [],
+      };
+    });
+  }
+  return out;
+}
+
+// 读配置文档。文档还不存在（第一次用）时退回默认值。
+async function readConfig() {
+  try {
+    const res = await db.collection('timeSlots').doc(CONFIG_DOC_ID).get();
+    return normalizeConfig(res && res.data);
+  } catch (e) {
+    return normalizeConfig(null);
+  }
+}
+
+// 时间段字符串：'HH:MM-HH:MM'（**一个**连字符，订阅消息靠 split('-')[0] 取开始时间）
+function rangeOf(t) {
+  return `${t.start}-${t.end}`;
 }
 
 const MAX = { name: 20, skinType: 200, remark: 500, styleName: 20 };
@@ -323,7 +446,7 @@ exports.main = async (event, context) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return { success: false, message: msg.badDate };
   }
-  if (!SLOT_KEYS.includes(slot)) {
+  if (!slot || typeof slot !== 'string') {
     return { success: false, message: msg.badSlot };
   }
 
@@ -336,8 +459,15 @@ exports.main = async (event, context) => {
   // 就不能再约（临时约对化妆师不利，只剩一两小时妆造根本做不完）。
   // 前端也会置灰，但客户端能绕过（改系统时间、旧页面），必须服务端兜底。
   // 开始时刻来自配置（这一天的有效时间段），不是写死的整数小时。
-  const slotTimes = await readSlotTimes();
-  const effTime = effectiveTime(slotTimes, date, slot);
+  //
+  // 这个时间范围必须真的存在于这一天的日程里：客户端只传 id，时间以服务端
+  // 配置为准 —— 传个不存在的 id 想开一个新时段是不行的。
+  const cfg = await readConfig();
+  const hit = findRangeById(cfg, date, slot);
+  if (!hit) {
+    return { success: false, message: msg.badSlot };
+  }
+  const effTime = hit.range;
   const slotRange = rangeOf(effTime);
   const now = beijingNow();
   const startMinutes = toMinutes(effTime.start);
@@ -386,13 +516,25 @@ exports.main = async (event, context) => {
   }
 
   try {
-    // 先确认该日期有时段配置，且目标时段存在
+    // 先确认该日期有时段文档，且目标时间范围存在
     const slotRes = await db.collection('timeSlots').where({ date }).limit(1).get();
     const slotDoc = slotRes.data && slotRes.data[0];
     if (!slotDoc) {
       return { success: false, message: msg.noSlotData };
     }
-    const slotData = slotDoc[slot];
+    //
+    // 旧文档（morning/afternoon/evening 平铺）在这里并进 windows 映射，
+    // 并顺手把文档升级成新结构 —— 不然下面按 windows.x 写的状态会写到
+    // 客户端读不到的地方去（顾客会看到一个空壳时段）。
+    const windows = normalizeDayWindows(slotDoc);
+    if (!slotDoc.windows) {
+      try {
+        await db.collection('timeSlots').doc(slotDoc._id).update({ data: { windows } });
+      } catch (e) {
+        console.warn('迁移日期时段文档失败', slotDoc._id, e.message);
+      }
+    }
+    const slotData = windows[slot];
     if (!slotData || !slotData.open) {
       return { success: false, message: msg.slotNotOpen(slotRange) };
     }
@@ -415,9 +557,9 @@ exports.main = async (event, context) => {
     // 原子占用：条件更新（单文档更新本身是原子的），避免并发重复预约
     const claim = await db.collection('timeSlots').where({
       _id: slotDoc._id,
-      [`${slot}.open`]: true,
-      [`${slot}.booked`]: false,
-    }).update({ data: { [`${slot}.booked`]: true, [`${slot}.done`]: false } });
+      [`windows.${slot}.open`]: true,
+      [`windows.${slot}.booked`]: false,
+    }).update({ data: { [`windows.${slot}.booked`]: true, [`windows.${slot}.done`]: false } });
 
     if (claim.stats.updated !== 1) {
       return { success: false, message: msg.justBooked(slotRange) };
@@ -447,7 +589,7 @@ exports.main = async (event, context) => {
     } catch (addErr) {
       // 写入失败必须回滚占用，否则时段被永久锁死
       await db.collection('timeSlots').doc(slotDoc._id).update({
-        data: { [`${slot}.booked`]: false }
+        data: { [`windows.${slot}.booked`]: false }
       });
       throw addErr;
     }

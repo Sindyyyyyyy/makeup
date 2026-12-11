@@ -4,7 +4,39 @@ cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 
 const db = cloud.database();
 
-const SLOT_KEYS = ['morning', 'afternoon', 'evening'];
+// ============ 时段状态 ============
+// 每个时间范围的状态存在日期文档的 windows 映射里：
+//   { date:'2026-12-12', windows:{ 'afternoon': {open, booked, done, styles} } }
+// 旧文档是平铺的 {date, morning:{...}, afternoon:{...}}，normalizeDayWindows()
+// 把它们并进 windows 映射，旧时段名直接当 id 用 → 旧预约仍然对得上。
+function normalizeDayWindows(doc) {
+  const out = {};
+  if (!doc || typeof doc !== 'object') return out;
+  ['morning', 'afternoon', 'evening'].forEach((k) => {
+    const w = doc[k];
+    if (!w || typeof w !== 'object') return;
+    out[k] = {
+      open: !!w.open,
+      booked: !!w.booked,
+      done: !!w.done,
+      styles: Array.isArray(w.styles) ? w.styles : [],
+    };
+  });
+  const win = doc.windows;
+  if (win && typeof win === 'object') {
+    Object.keys(win).forEach((id) => {
+      const w = win[id];
+      if (!w || typeof w !== 'object') return;
+      out[id] = {
+        open: !!w.open,
+        booked: !!w.booked,
+        done: !!w.done,
+        styles: Array.isArray(w.styles) ? w.styles : [],
+      };
+    });
+  }
+  return out;
+}
 
 // 状态机：仅允许的流转
 const ACTION_MAP = {
@@ -166,10 +198,14 @@ exports.main = async (event) => {
       const slotRes = await db.collection('timeSlots').where({ date: booking.date }).limit(1).get();
       const slotDoc = slotRes.data && slotRes.data[0];
       if (slotDoc) {
-        const data = rule.to === 'rejected'
-          ? { [`${booking.slot}.booked`]: false, [`${booking.slot}.done`]: false }
-          : { [`${booking.slot}.done`]: true };
-        await db.collection('timeSlots').doc(slotDoc._id).update({ data });
+        // 整份写回 windows 映射：旧文档因此顺带升级成新结构，
+        // 不会把别的时段的状态弄丢（只写一个子字段会覆盖整条）。
+        const windows = normalizeDayWindows(slotDoc);
+        const cur = windows[booking.slot] || { open: false, booked: false, done: false, styles: [] };
+        windows[booking.slot] = rule.to === 'rejected'
+          ? { ...cur, booked: false, done: false }
+          : { ...cur, done: true };
+        await db.collection('timeSlots').doc(slotDoc._id).update({ data: { windows } });
       }
     }
 

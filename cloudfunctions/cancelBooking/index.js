@@ -3,6 +3,39 @@ cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 
 const db = cloud.database();
 
+// ============ 时段状态 ============
+// 每个时间范围的状态存在日期文档的 windows 映射里。旧文档是平铺的
+// {date, morning:{...}}，normalizeDayWindows() 把它们并进 windows 映射，
+// 旧时段名直接当 id 用 → 旧预约仍然对得上。
+function normalizeDayWindows(doc) {
+  const out = {};
+  if (!doc || typeof doc !== 'object') return out;
+  ['morning', 'afternoon', 'evening'].forEach((k) => {
+    const w = doc[k];
+    if (!w || typeof w !== 'object') return;
+    out[k] = {
+      open: !!w.open,
+      booked: !!w.booked,
+      done: !!w.done,
+      styles: Array.isArray(w.styles) ? w.styles : [],
+    };
+  });
+  const win = doc.windows;
+  if (win && typeof win === 'object') {
+    Object.keys(win).forEach((id) => {
+      const w = win[id];
+      if (!w || typeof w !== 'object') return;
+      out[id] = {
+        open: !!w.open,
+        booked: !!w.booked,
+        done: !!w.done,
+        styles: Array.isArray(w.styles) ? w.styles : [],
+      };
+    });
+  }
+  return out;
+}
+
 // 兼容取 openid：优先官方 API cloud.getWXContext()，回退到 main 的 context 参数
 function currentOpenid(context) {
   let wxCtx = {};
@@ -198,9 +231,11 @@ exports.main = async (event, context) => {
     const slotRes = await db.collection('timeSlots').where({ date: booking.date }).limit(1).get();
     const slotDoc = slotRes.data && slotRes.data[0];
     if (slotDoc) {
-      await db.collection('timeSlots').doc(slotDoc._id).update({
-        data: { [`${booking.slot}.booked`]: false, [`${booking.slot}.done`]: false }
-      });
+      // 整份写回 windows 映射：旧文档因此顺带升级成新结构
+      const windows = normalizeDayWindows(slotDoc);
+      const cur = windows[booking.slot] || { open: false, booked: false, done: false, styles: [] };
+      windows[booking.slot] = { ...cur, booked: false, done: false };
+      await db.collection('timeSlots').doc(slotDoc._id).update({ data: { windows } });
     }
 
     // 通知化妆师（模板 C）：顾客主动取消了。

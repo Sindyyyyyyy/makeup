@@ -5,7 +5,7 @@
 //
 // 页面级的 onLoad/onShow/onPullDownRefresh 组件都没有，宿主 pages/index 负责
 // 调本组件的 loadBookings()/refresh()。
-const { SLOT_NAME_MAP, STATUS_TEXT } = require('../../utils/slots.js');
+const { STATUS_TEXT } = require('../../utils/slots.js');
 const { isLoggedIn, getToken, clearAdmin, refreshAdminToken } = require('../../utils/role.js');
 const { TPL_ARTIST_NEW, TPL_ARTIST_CANCELLED, TPL_ARTIST_REVIEW, requestSubscribe } = require('../../utils/notify.js');
 
@@ -225,9 +225,8 @@ Component({
         if (res.result && res.result.success) {
           const mapped = res.result.bookings.map(b => ({
             ...b,
-            // 预约自带的时间段快照才是权威值（化妆师改过时间它会跟着更新），
-            // SLOT_NAME_MAP 只是它缺失时的兜底。
-            slotLabel: b.slotName || SLOT_NAME_MAP[b.slot] || b.slot,
+            // 预约自带的时间段快照才是权威值（化妆师改过时间它会跟着更新）。
+            slotLabel: b.slotName || b.slot,
             createdAtText: formatDateTime(b.createTime),
             // 评价挂在预约文档上（bookings.review），adminGetBookings 返回整条
             // 文档，所以这里本地就能判断「顾客评价过没有」，不用多打一次调用。
@@ -440,7 +439,17 @@ Component({
     },
 
     goSlots() {
+      // 时间范围（时段起止时间）改在「时间管理」页，返回后课程表要重拉一次。
+      // 这里打个标记，宿主页 onShow 时统一处理（组件没有页面生命周期）。
+      this._needGridReload = true;
       wx.navigateTo({ url: '/pages/adminSlots/adminSlots' });
+    },
+
+    // 从「时间管理」页返回时才重拉课程表（其余情况不多打云函数调用）
+    reloadScheduleGridIfNeeded() {
+      if (!this._needGridReload) return Promise.resolve();
+      this._needGridReload = false;
+      return this.reloadScheduleGrid();
     },
 
     goStyles() {

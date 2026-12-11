@@ -13,41 +13,116 @@
 
   <block wx:else>
     <view class="intro">
-      这里设置每天三个时段的起止时间，保存后对所有日期生效。
-      某一天特殊的话，可以在后台首页的课程表里点那个格子→「改这天」单独调整。
+      这里设置每天开放的时间段。上午/下午/晚上每一段都可以拆成几段
+      （例如下午 13:00-15:00、15:00-17:00），每段至少 1 小时、同一天里不能有重叠。
+      没有单独调整的日期都沿用下面的默认日程。
     </view>
 
     <view wx:if="{{loading}}" class="loading-tip">加载中…</view>
 
-    <view class="time-list">
-      <view wx:for="{{rows}}" wx:key="key" class="time-row">
-        <view class="time-name">{{item.name}}</view>
-        <view class="time-fields">
-          <text class="time-tag">开始</text>
-          <picker mode="time" value="{{item.start}}" data-slot="{{item.key}}" bindchange="onStartChange">
-            <view class="time-picker">{{item.start}}</view>
-          </picker>
-          <text class="time-dash">—</text>
-          <text class="time-tag">结束</text>
-          <picker mode="time" value="{{item.end}}" data-slot="{{item.key}}" bindchange="onEndChange">
-            <view class="time-picker">{{item.end}}</view>
-          </picker>
+    <!-- 默认日程 -->
+    <view class="section">
+      <view class="section-title">默认日程</view>
+      <view class="section-sub">平时按这个来；特殊某天再在下面的课程表里单独调</view>
+      <view class="time-list">
+        <view wx:for="{{defaultRows}}" wx:key="key" class="time-row">
+          <view class="time-name">{{item.name}}</view>
+          <view wx:for="{{item.ranges}}" wx:key="_key" wx:for-item="r" wx:for-index="ri"
+                class="range-line">
+            <picker mode="time" value="{{r.start}}" data-part="{{item.key}}" data-idx="{{ri}}"
+                     bindchange="onDefaultStartChange">
+              <view class="time-picker">{{r.start}}</view>
+            </picker>
+            <text class="time-dash">—</text>
+            <picker mode="time" value="{{r.end}}" data-part="{{item.key}}" data-idx="{{ri}}"
+                     bindchange="onDefaultEndChange">
+              <view class="time-picker">{{r.end}}</view>
+            </picker>
+            <view class="range-del" bindtap="removeDefaultRange"
+                  data-part="{{item.key}}" data-idx="{{ri}}">删除</view>
+          </view>
+          <view class="range-add" bindtap="addDefaultRange" data-part="{{item.key}}">+ 再加一段</view>
         </view>
+      </view>
+      <view class="btn-row">
+        <view class="btn-save" bindtap="saveDefault">保存默认日程</view>
       </view>
     </view>
 
-    <view wx:if="{{overrideCount > 0}}" class="override-tip">
-      有 {{overrideCount}} 天单独调整过时间（在后台首页的课程表里点格子→「改这天」）。
-      这里的默认值不会覆盖那些单日调整。
-    </view>
+    <!-- 简易课程表 -->
+    <view class="section">
+      <view class="section-title">每天的时间表</view>
+      <view class="section-sub">点某一天的上午/下午/晚上，就能把那一段单独细分成几段</view>
 
-    <view class="btn-row">
-      <view class="btn-restore" bindtap="restoreDefault">恢复默认</view>
-      <view class="btn-save" bindtap="save">保存</view>
-    </view>
+      <view class="week-nav">
+        <view class="nav-btn" bindtap="prevWeek">◀ 上周</view>
+        <view class="week-label">{{weekRange}}</view>
+        <view class="nav-btn" bindtap="nextWeek">下周 ▶</view>
+      </view>
 
-    <view class="foot-tip">
-      改完时间后，还没完成的预约（待确认/已确认）会同步到新的时间，已完成的历史保持原样。
+      <view class="schedule">
+        <view class="row header-row">
+          <view class="cell time-label"></view>
+          <view wx:for="{{weekDates}}" wx:key="date" class="cell date-header">
+            <view class="dow">{{item.dow}}</view>
+            <view class="date">{{item.dateLabel}}</view>
+            <view wx:if="{{item.isToday}}" class="today-tag">今天</view>
+          </view>
+        </view>
+
+        <view wx:for="{{slots}}" wx:for-item="slot" wx:key="key" class="row slot-row part-{{slot.key}}">
+          <view class="cell time-label">
+            <view class="slot-name">{{slot.name}}</view>
+          </view>
+          <view wx:for="{{weekDates}}" wx:for-item="date" wx:key="date" class="cell slot-cell"
+                bindtap="openEditor" data-date="{{date.date}}" data-part="{{slot.key}}">
+            <view wx:for="{{grid[slot._idx][date._idx]}}" wx:for-item="w" wx:key="id"
+                  class="range-chip {{w.custom ? 'custom' : ''}}">
+              <text wx:if="{{w.custom}}" class="chip-flag">⏱</text>
+              <text class="cell-time">{{w.start}}</text>
+              <text class="cell-time">{{w.end}}</text>
+            </view>
+            <view wx:if="{{grid[slot._idx][date._idx].length === 0}}" class="range-empty">未设置</view>
+          </view>
+        </view>
+      </view>
+
+      <view class="foot-tip">
+        改完某一天的时间后，顾客端立刻按新时间显示；还没完成的预约会自动同步到新时间。
+        带 ⏱ 的格子表示那天单独调过。
+      </view>
     </view>
   </block>
+</view>
+
+<!-- 编辑某一天某一段的时间范围 -->
+<view wx:if="{{showEditor}}" class="modal-mask" bindtap="closeEditor">
+  <view class="modal" catchtap="noop">
+    <view class="modal-title">{{editDate}} {{editPartName}}</view>
+    <view class="modal-sub">把这一段细分成几个时间段（每段至少 1 小时，彼此不能重叠）</view>
+
+    <view wx:for="{{editRanges}}" wx:key="_key" wx:for-item="r" wx:for-index="ri"
+          class="range-line">
+      <picker mode="time" value="{{r.start}}" data-idx="{{ri}}" bindchange="onRangeStartChange">
+        <view class="time-picker">{{r.start}}</view>
+      </picker>
+      <text class="time-dash">—</text>
+      <picker mode="time" value="{{r.end}}" data-idx="{{ri}}" bindchange="onRangeEndChange">
+        <view class="time-picker">{{r.end}}</view>
+      </picker>
+      <view class="range-del" bindtap="removeRange" data-idx="{{ri}}">删除</view>
+    </view>
+
+    <view wx:if="{{editRanges.length === 0}}" class="range-empty-tip">
+      这一天这一段没有时间段（当天不接单）
+    </view>
+
+    <view class="range-add" bindtap="addRange">+ 再加一段</view>
+
+    <view class="editor-actions">
+      <view wx:if="{{editCustom}}" class="btn-restore" bindtap="restoreDay">恢复默认</view>
+      <view class="btn-cancel" bindtap="closeEditor">取消</view>
+      <view class="btn-save" bindtap="saveDay" loading="{{editSaving}}">保存</view>
+    </view>
+  </view>
 </view>

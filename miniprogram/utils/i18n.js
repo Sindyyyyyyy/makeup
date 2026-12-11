@@ -53,7 +53,7 @@ const DICT = {
     },
     // 星期几。数组下标与 computeWeekDates() 的 _idx（周一起）一一对应
     dow: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'],
-    // 时段名。key 与 SLOT_DEFS[].key 相同
+    // 时段名（上午/下午/晚上）。key 与 PART_DEFS[].key 相同
     slot: { morning: '上午', afternoon: '下午', evening: '晚上' },
     // 预约状态。key 与后端 status 字段相同
     status: {

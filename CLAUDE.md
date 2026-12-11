@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-A WeChat Mini Program (微信小程序) for a makeup artist's appointment booking (化妆预约). Customers pick a date + one of three time slots and submit a booking from the home page (首页); the makeup artist (admin) opens/closes slots per date and manages booking status from the 化妆师后台, which occupies the *same* 首页 tab. All data lives in WeChat Cloud Development (云开发) — there is no server of its own and no build step.
+A WeChat Mini Program (微信小程序) for a makeup artist's appointment booking (化妆预约). Customers pick a date + one **time range** and submit a booking from the home page (首页); a day may have **several** time ranges (例如下午拆成 13:00-15:00 和 15:00-17:00，各接一位顾客). The makeup artist (admin) opens/closes ranges per date and manages booking status from the 化妆师后台, which occupies the *same* 首页 tab. All data lives in WeChat Cloud Development (云开发) — there is no server of its own and no build step.
 
 ## Architecture
 
@@ -61,16 +61,22 @@ There is no custom component other than `components/infoForm`, `components/admin
 
 ### 课程表组件 (components/scheduleGrid)
 
-时段的周导航 + 3×7 网格 + 点格子弹出的妆造编辑弹窗 + 弹窗里的只读顾客信息弹窗，全部收在这一个组件里，**`components/adminPanel`（化妆师后台首页）是它唯一的宿主**。后台首页把它放在「开启提醒」行和统计卡之间，开关时段/设妆造/看顾客详情/改某一天的时间都不必再跳页。`pages/adminSlots` 已经被改造成**「时间管理」页**（只调时段起止时间，不含课程表），所以「操作说明」（`show-tips`）挂到了后台首页这份课程表上。
+时段的周导航 + 3×7 网格 + 点格子弹出的妆造编辑弹窗 + 弹窗里的只读顾客信息弹窗，全部收在这一个组件里，**`components/adminPanel`（化妆师后台首页）是它唯一的宿主**。后台首页把它放在「开启提醒」行和统计卡之间，开关时段/设妆造/看顾客详情都不必再跳页；**起止时间不在这里改**（改到「时间管理」页 `pages/adminSlots`），弹窗里的时间只读显示。「操作说明」（`show-tips`）挂在这份课程表上。
+
+网格的形状：一个「时段框」（某一天的上午/下午/晚上）里可能有**多个时间范围**，每个一个按钮竖着排，按钮高度按时间范围**时长**分摊（`style="flex: {{w.span}} 1 0px;"`，`span` 是分钟数）——只开一段占满整格，开两段各占一半。框高是原来的两倍（`.slot-cell{min-height:200rpx}`）。顾客端只显示可约/已占/我的，后台**全部显示**（化妆师要看到哪些还没开放）。
+
+⚠️ **按钮的 `min-height` 必须 ≥ 按钮里文字的实际高度**（三行：开始/结束/状态 ≈ 72rpx，后台 ≈ 76rpx）。按钮用 `flex-basis:0` + `flex-grow` 分摊高度，容器高度一旦定死，`min-height` 给小了按钮会被压扁、文字溢出到按钮外面——现象是「多个时间挤在一起」。改字号或行高时这里要一起改。
+
+**三段的高度不一样**（化妆师晚上不接妆）：行元素带 `part-{{slot.key}}` 类，用 `.part-morning .slot-cell` / `.part-afternoon .slot-cell` / `.part-evening .slot-cell` 分别设 `min-height`（顾客端与后台 300/300/100rpx，时间管理页 144/144/48rpx）。要调比例改这三行即可，`.slot-cell` 里的 200rpx 只是兜底基准。**晚上彻底不接单的话，去「时间管理」把晚上那段的时间范围删空**，比单纯调高度更干净。
 
 约定（与 `infoForm` 同一套）：
 
 - 组件方法**必须**挂在 `methods` 下，`attached()` 里做首拉（`adminListSlots` + `adminStyles`）。自定义组件样式默认 `styleIsolation: isolated`，所以宿主 adminPanel 的 `.btn-primary` / `.container` 与组件内的同名类互不干扰，两个 `.wxss` 里出现同名类是安全的。
 - 宿主用 `selectComponent('#scheduleGrid').reload()` 驱动重拉；`reload` 返回 Promise，**只重拉时段表**（妆造库由 `styleCache` 在 `attached()` 时拉一次，见「调用次数」一节）。**取不到组件要容错**——首帧 `isAdmin` 还是 false 时子组件尚未渲染。
-- 开关时段 / 保存妆造后**不要 `loadSlots()`**：云函数回传 `slotState`，用 `patchCell()` 就地改那一个格子。见「调用次数」一节。
+- 开关时段 / 保存妆造后**不要 `loadSlots()`**：云函数回传 `slotState`，用 `patchWindow()` 把它塞回本地缓存再重算网格。见「调用次数」一节。
 - 令牌失效时组件**只 toast 并 `triggerEvent('authfail')`，绝不清本地登录状态**：后台首页的 `handleAuthFail()` 要先静默重签，组件自己 `removeStorageSync` 会把那扇门掐断。页面的 `handleAuthFail` 才调 `clearAdmin()`。
 - `info-form` 由组件自己的 `.json` 注册（弹窗需要）。
-- 格子右上角的 `⏱` 角标表示「这一天的这个时段被单独改过时间」，具体时间看弹窗标题。
+- 格子右上角的 `⏱` 角标表示「这一天的这一段被单独调整过时间」，具体时间看格子上的起止时间。
 
 ### 操作说明（可折叠的「说明」卡片）
 
@@ -84,7 +90,7 @@ There is no custom component other than `components/infoForm`, `components/admin
 
 ### Cloud database collections
 
-- `timeSlots` — one doc per `date` (`YYYY-MM-DD`) with fields `morning`/`afternoon`/`evening`, each `{ open, booked, done, styles? }` where `styles` is a list of `{ name, price }` (the 妆造 options offered for that slot). Created lazily by `adminSetTimeSlot` (all other slots default closed). **另有一篇 `_id='slot_times'` 的配置文档**（时段起止时间，见「时段时间是数据」一节）——它没有 `date` 字段，所以按日期查时段表的所有查询都不会命中它；`adminListSlots` 不带日期区间时会把没有 `date` 的文档滤掉。
+- `timeSlots` — one doc per `date` (`YYYY-MM-DD`), shape `{ date, windows: { '<时间范围id>': { open, booked, done, styles? } } }` where `styles` is a list of `{ name, price }` (the 妆造 options offered for that range). 文档里**不存时间**——时间在配置文档里（见「时间段是数据」一节）。Created lazily by `adminSetTimeSlot` (ranges without an entry are closed). 旧文档是平铺的 `{date, morning:{…}}`，读取时自动并进 `windows`（旧时段名直接当 id 用 → 旧预约仍然对得上）。**另有一篇 `_id='slot_times'` 的配置文档**（时间范围的起止时间）——它没有 `date` 字段，所以按日期查时段表的所有查询都不会命中它；`adminListSlots` 不带日期区间时会把没有 `date` 的文档滤掉。
 - `bookings` — one doc per appointment: `_openid`, `date`, `slot`, `slotName`, `name`, `skinType`, `remark`, `styleName`, `stylePrice`, `styleRefPhotos`, `status`, `createTime`, `updateTime`. `styleRefPhotos` 是「想画的妆容照片」（见「想画的妆容照片」一节），选填。`review` 是顾客对这一单的评价 `{ content, createTime, updateTime }`（见「顾客评价」一节），只有「已完成」的单才有。
 - `users` — one doc per customer, keyed by `doc(openid)`: `_openid`, `avatarUrl`, `nickname`, `info`, `updateTime`, and the server-owned `admin` / `adminUpdateTime` (see 免密登录 below). `info` is the 个人信息表 written by `pages/profile`: `gender`, `skinType`, `sensitiveLevel`, `hasAcne`, `hasCosmeticSurgery`, `hasAllergy`, `allergyNote`, `photos` (array of cloud-storage fileIDs, ≤ 5). Two fields are conditional and the server enforces it, not just the UI: `sensitiveLevel` is kept only while `skinType === '敏感性'`, and `allergyNote` only while `hasAllergy === '有'` — a stale free-text value is dropped whenever its parent toggle turns off. **`admin` must never enter any whitelist patch or the `get` response — it is written only by `adminLogin`/`adminLogout`.** **This collection must be created manually in the cloud console** (permission: 仅创建者可读写) — the function turns the resulting `-502005` into a readable message but cannot create it itself. Without it, passwordless re-mint always fails and the artist re-enters the password every time.
 - `noticeImages` — 化妆注意事项图片，一文档一张图：`lang`（`zh` / `en`，中英文各一组）、`fileID`（云存储 `notice/` 目录）、`sort`、`createTime`、`updateTime`。每种语言最多 5 张（服务端硬限制）。集合里还有一篇 `_id='meta'` 的标记文档（**没有 `lang` 字段**，所以任何按 `lang` 过滤的查询都命中不到它）：它的作用是标记「这个集合被化妆师管理过」——一旦存在，`getNoticeImage` 就不再回退旧图。详见「注意事项图（可多张、可自维护）」一节。**首次写入时云数据库会隐式创建集合**；万一环境关掉了自动创建，函数会把 `-502005` 翻译成「去控制台新建集合 noticeImages」的提示。
@@ -148,46 +154,74 @@ Client-only enforcement would be worthless here, so `createBooking` re-checks se
 
 `syncTabBar` 必须拆成两个函数：`wx.setNavigationBarTitle` **只作用于当前显示的页面**，在个人中心调 `syncTabBar` 会把个人中心的标题刷成首页的「我的化妆预约」。所以 `syncTabBar(mode)`（含标题，只在 `pages/index` 调）和 `syncTabBarItems(mode)`（只改 tab 文案/图标，个人中心用）分开。
 
-`utils/slots.js` 和 `utils/profileInfo.js` **零改动** —— 数据里已有稳定标识符：时段名 `{{L.slot[slot.key]}}`（key ∈ morning/afternoon/evening）、状态 `{{L.status[item.status]}}`、星期几 `{{L.dow[item._idx]}}`（`_idx` 0..6 周一起）。`missingFields()` 返回的字段名**保持中文**（前后端各有一份，规则必须一致），只在显示处用 `label('field', m)` 翻。
+`utils/slots.js` 里「上午/下午/晚上」三段仍是稳定标识符：行标题 `{{L.slot[slot.key]}}`（key ∈ morning/afternoon/evening）；状态 `{{L.status[item.status]}}`、星期几 `{{L.dow[item._idx]}}`（`_idx` 0..6 周一起）。**时间范围本身不是标识符**——它的 id 才是（`afternoon`、`w1`…），顾客端按钮上显示的是起止时间。`utils/profileInfo.js` **零改动**：`missingFields()` 返回的字段名**保持中文**（前后端各有一份，规则必须一致），只在显示处用 `label('field', m)` 翻。
 
 云函数侧按仓库约定**各抄一份** `MSG = {zh:{…}, en:{…}}` + `normalizeLang(l)`（未知一律 zh）。客户端每次调用带 `lang`；部署顺序无所谓：旧函数收到 `lang` 忽略 → 显示中文，新函数没收到 `lang` → 也显示中文，**两个方向的失败模式都是温和的**。已本地化的：`userProfile` / `createBooking` / `cancelBooking` / `getNoticeImage` / `updateBookingPhotos`。`listWeekSchedule` 没做 —— 它的 message 只进 `console.error`，界面弹的是客户端自己的 `t('common.loadFailed')`。
 
 > **已知限制：订阅消息仍然是中文。** 模板字段 `thing` 上限 20 字，`phrase` 是「限定五个中文汉字以内」——「Booking confirmed, please arrive on time」有 42 字，装不下；`phrase5` 更是纯中文字段。要支持英文必须在公众平台改模板字段类型，超出本次范围。
 
-### 时段时间是数据（全局默认 + 单日覆盖）
+### 时间段是数据：默认日程 + 单日覆盖（一天可以有多段）
 
-一天三个时段（`morning` / `afternoon` / `evening`）的**起止时间是数据，不是代码**。权威值存在 `timeSlots` 集合的固定 `_id='slot_times'` 文档里：
+一天不再只有三个固定时段。**上午 / 下午 / 晚上每一段都可以有多个「时间范围」**——
+例如下午拆成 13:00-15:00 和 15:00-17:00，各接一位顾客。网格里一个时段框里
+竖着排这些时间范围，按钮高度按时间范围**时长**分摊：只开一段占满整格，
+开两段各占一半。
+
+权威值存在 `timeSlots` 集合的固定 `_id='slot_times'` 文档里：
 
 ```
 {
-  morning:   { start:'09:30', end:'11:30' },
-  afternoon: { start:'14:00', end:'17:00' },
-  evening:   { start:'18:00', end:'21:00' },
-  overrides: { '2026-10-28': { morning: { start:'10:00', end:'12:00' } } },
+  // 默认日程：没有单独调整的日期都沿用
+  schedule: {
+    morning:   [ { id:'morning', start:'09:30', end:'11:30' } ],
+    afternoon: [ { id:'afternoon', start:'14:00', end:'17:00' } ],
+    evening:   [ { id:'evening', start:'18:00', end:'21:00' } ],
+  },
+  // 单日覆盖：只写被单独改过的那天/那一段（空数组 = 这天这一段不接单）
+  overrides: { '2026-12-12': { afternoon: [ { id:'w1', start:'13:00', end:'15:00' } ] } },
+  seq: 3,                       // 时间范围 id 的生成计数器
   updateTime: <serverDate>
 }
 ```
 
-- **有效时间 = `overrides[date][slot] ?? 全局的 slot`**（单日覆盖优先）。这条规则在 `miniprogram/utils/slots.js` 和各云函数里**各抄一份**，改一处要改几处——两个目录不共享文件系统，只能人工同步。
+- **有效时间范围 = `overrides[date][part] ?? schedule[part]`**（单日覆盖优先；覆盖成空数组表示「这天这一段不接单」）。这条规则在 `miniprogram/utils/slots.js` 和各云函数里**各抄一份**，改一处要改几处——两个目录不共享文件系统，只能人工同步。
+- **时间范围的 id 是稳定的**（`morning`/`afternoon`/`evening`/`w1`/`w2`…）。预约的 `bookings.slot` 存的就是这个 id：改了起止时间 id 不变，预约才不会掉；新加的时间范围由**服务端**分配新 id（客户端传空 id 即可）。
 - 时间段字符串统一是 `'HH:MM-HH:MM'`（**一个**连字符）：订阅消息的 `fmtTime` / `fmtDateTime` 用 `split('-')[0]` 取开始时间，多一个连字符就会取错。
-- 兜底默认值 `09:30-11:30 / 14:00-17:00 / 18:00-21:00` 只在「配置文档还不存在」时用得到，不是权威值。
+- 兜底默认值 `09:30-11:30 / 14:00-17:00 / 18:00-21:00` 只在「配置文档还不存在」时用得到，不是权威值。配置文档里**显式写的空数组**（这段不接单）**不**退回兜底值。
 - `overrides` 只保留今天及以后的日期（写的时候顺手剪掉过期的），文档不会无限膨胀。
 - `bookings.slotName` 存**下单那一刻的有效时间段**（快照）。
+
+**旧数据自动迁移**：旧配置文档是 `{morning:{start,end}, afternoon:{…}, evening:{…}}`，
+旧 `overrides` 是 `{date:{morning:{start,end}}}`，旧日期文档是 `{date, morning:{open,booked,done,styles}}`。
+读取时（`normalizeConfig` / `normalizeDayDoc`）自动转成新结构，**id 沿用
+morning/afternoon/evening** → 已有的旧预约仍然对得上，不会变成孤儿。
+旧日期文档的 `windows` 映射在第一次写入时自动补上（`createBooking` 落单前先升级文档）。
 
 **云函数 `adminSlotTimes`**（新目录，`verifyAdmin()` 按约定抄一份）管所有时间动作：
 
 | `event.action` | 入参 | 行为 |
 |---|---|---|
-| `'get'` | — | `{ slotTimes, defaults }` |
-| `'set'` | `times:{morning:{start,end},…}` | 改全局三段 → 写配置文档 → 同步预约 → 回传新 `slotTimes` |
-| `'setDate'` | `date, slot, time:{start,end}` | 给某天某时段加**单日覆盖** → 同步该天该时段的预约 |
-| `'clearDate'` | `date, slot` | 删掉单日覆盖（回到全局值）→ 同步该天该时段的预约 |
+| `'get'` | — | `{ config, defaults }` |
+| `'setSchedule'` | `schedule:{morning:[{id,start,end}],…}` | 改默认日程 → 写配置文档 → 同步预约 → 回传新 `config` |
+| `'setDay'` | `date, part, ranges:[{id,start,end}]` | 给某天某段设**单日覆盖** → 同步该天的预约 |
+| `'clearDay'` | `date, part` | 删掉单日覆盖（回到默认日程）→ 同步该天的预约 |
 
-校验：`HH:MM` 合法、`start < end`、时长 ≥ 1 小时、**同一天三段之间不能重叠**（改全局时还要拿已有的单日覆盖一起算，冲突就拒绝保存）。同步预约只查 `status in (pending, confirmed)`（单字段查询，复合条件要索引），**按每条预约自己那天的有效时间段写** `slotName`——有单日覆盖的那天不能跟着全局值走。已完成/已取消/已拒绝的历史不动。
+校验：`HH:MM` 合法、`start < end`、时长 ≥ 1 小时、**同一天各段之间不能有交集**
+（相邻不算重叠）。删除一个还有有效预约的时间范围会被拒绝保存——留着预约却让
+时段消失，化妆师会以为那一单没了。同步预约只查 `status in (pending, confirmed)`
+（单字段查询，复合条件要索引），**按每条预约自己那天的有效时间范围写** `slotName`。
+已完成/已取消/已拒绝的历史不动。
 
-**入口**：后台首页「时间管理」→ `pages/adminSlots`（六个 `<picker mode="time">`，保存走 `adminSlotTimes{action:'set'}`）；单日覆盖在后台首页的课程表里点格子 → 弹窗「改这天」→ `adminSlotTimes{action:'setDate'|'clearDate'}`。两处都是**就地打补丁**，不重拉整周。
+**入口**：`pages/adminSlots`（后台首页「时间管理」→）。页面里有两块：
+① **默认日程**（三段各自的时间范围列表，改完点「保存默认日程」）；
+② **简易课程表**（3×7 网格，只区分上午/下午/晚上）——点某一天的某个时段就弹出
+小框，把那一段细分成几段（`setDay` / `clearDay`）。
+**所有起止时间的修改都在这一页**，后台课程表（`components/scheduleGrid`）只管
+开关预约、设妆造、看顾客详情，弹窗里的时间只读显示。
 
-**读取路径不额外花云函数调用**：配置跟着 `listWeekSchedule`（顾客端）和 `adminListSlots`（后台）一起回来，`slotTimes` 字段。`SLOT_END_HOUR` 那套写死的整数小时已经删掉了——顺带修掉一个老 bug：旧规则上午 11:00 就过期，实际时段到 11:30，白白少卖半小时。
+**读取路径不额外花云函数调用**：配置跟着 `listWeekSchedule`（顾客端）和
+`adminListSlots`（后台）一起回来，`config` 字段（旧服务端返回的 `slotTimes`
+客户端也认）。
 
 ### 开始时间即截止（顾客端）vs 结束时间翻篇（后台）
 
@@ -201,21 +235,21 @@ Client-only enforcement would be worthless here, so `createBooking` re-checks se
 - 顾客端的规矩：**过了开始时间就是「已超时」**。晚上 18:00-21:00 的时段，18:00 一到顾客端就显示「已超时」，不能再约——理由是**临时约对化妆师不利**（只剩一两小时，妆造根本做不完）。以前按结束时刻判，20:00 还能约 18:00-21:00，等于允许在时段进行中临时下单。
 - 服务端 `createBooking` 必须用**同一个**判据（开始时刻）兜底，否则旧页面/改系统时间仍能下单。文案 `MSG.slotStarted`。
 - `sweepOverdue` 仍按**结束**时刻自动结算（pending 自动拒绝、confirmed 自动完成）——预约在时段结束前一直是有效的。
-- 顾客端格子状态顺序：`我的` > `时段已过`（整日过去）> `已超时`（已开始）> `已占`/`暂未开放`/`可约`。**「我的」优先级最高**：已经约了的人过了开始时间也仍然看得到那一单（还要能取消、看详情）。
+- 顾客端格子**只显示** `我的` / `已占` / `可约` 三种：没开放的、已经开始的、过去的日期都不显示（页面更清爽，化妆师说「顾客端只显示可约和已约的」）。**「我的」优先级最高**：已经约了的人过了开始时间也仍然看得到那一单（还要能取消、看详情）。
 - 文案：`L.index.slotExpired` = 「已超时」/「Timed out」（顾客端）；后台的「时段已过」是另一套文案，别混用。
 - 页面停留期间时段会自己开始：首页用**一个精确定时器**（不是轮询）到点本地重算，把还能约的格子翻成「已超时」——`applyTimeGuard()` / `scheduleGuard()` / `clearGuard()`，**不发云函数调用**；`onHide`/`onUnload` 要停掉定时器。
 - 后台课程表**按化妆师的决定保持按结束时间判断**（她说「只改顾客端，后台照旧」）。所以后台可能显示「开放中」而顾客端已显示「已超时」——这是已知且接受的差异，不要偷偷改成一致。
 
 ### Booking slot lifecycle
 
-Three fixed slots per day (`morning` / `afternoon` / `evening`); their **time ranges are data** (see above), but the **keys** are still defined in two places and must be kept in sync manually: `miniprogram/utils/slots.js` (`SLOT_DEFS` — the frontend source of truth) and the `SLOT_KEYS` constant at the top of each cloud function. The old `'8-11点'` / `'14-17点'` / `'18-21点'` slot-name strings are gone — the display name is now the configured range string.
+Time ranges per day are **data** (see above), grouped into the three parts 上午/下午/晚上. A booking's `slot` field holds the **time-range id** (e.g. `afternoon`, `w1`) — not a part name, not a time string — so editing a range's start/end keeps the booking attached to it. The three parts are still defined in two places and must be kept in sync manually: `miniprogram/utils/slots.js` (`PART_DEFS` — the frontend source of truth) and the `PART_KEYS` constant at the top of each cloud function. The old `'8-11点'` / `'14-17点'` / `'18-21点'` slot-name strings are gone — the display name is now the configured range string.
 
 Status state machine (enforced in `adminUpdateBooking` via `ACTION_MAP`):
 `pending → confirmed → completed`, plus `pending → rejected`. Customers cancel via `cancelBooking`.
 
 Known bug: the customer form sends only `name` and `styleName`, but `createBooking` runs `String(skinType).trim()`, which turns the missing `skinType` into the literal string `"undefined"` and persists it. `skinType` is currently not displayed anywhere, so it is latent. Fix with `String(skinType || '').trim()` if you touch that function.
 
-Concurrency: `createBooking` claims a slot with a conditional single-document update (`{slot.open: true, slot.booked: false}` → `booked: true`, `done: false`) rather than read-then-write, and rolls the claim back if the `bookings` insert then fails. Preserve this if you refactor that path.
+Concurrency: `createBooking` claims a time range with a conditional single-document update (`{windows.<id>.open: true, windows.<id>.booked: false}` → `booked: true`, `done: false`) rather than read-then-write, and rolls the claim back if the `bookings` insert then fails. Preserve this if you refactor that path.
 
 ### 妆造 (makeup styles) pricing
 

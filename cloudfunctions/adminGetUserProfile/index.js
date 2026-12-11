@@ -59,7 +59,9 @@ function isBookingId(v) {
   return typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
 }
 
-const SLOT_KEYS = ['morning', 'afternoon', 'evening'];
+// 时段入口（date + slot）：slot 是**时间范围的 id**（默认日程里是
+// morning/afternoon/evening，后来新增的是 w1/w2…），不再是三个固定值，
+// 所以这里不做白名单校验，服务端按 id 自己去日程里找。
 
 // 时段入口（date + slot）：时段管理页只知道「这天这个时段被预约了」，
 // 顾客 openid 只存在 bookings 里。与其让客户端先查 bookings 再带着 openid
@@ -160,7 +162,7 @@ exports.main = async (event) => {
     }
 
     // 入口二：按日期 + 时段找人（时段管理页用），openid 由服务端自己解析
-    if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && SLOT_KEYS.indexOf(slot) >= 0) {
+if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && typeof slot === 'string' && slot) {
       const hit = await findBooking(date, slot);
       if (!hit) {
         // 不是错误：可能只是历史脏数据（时段被占了但预约记录没了）

@@ -1,12 +1,47 @@
-// utils/slots.js - 前后端共用的时段/日期定义（唯一来源）
+// utils/slots.js - 时段模型（顾客端与后台共用的一份定义）
 //
-// 时段的时间**不再是写死的**：权威值存在数据库里（timeSlots 集合中 _id='slot_times'
-// 的那篇配置文档），这里只保留「数据库里还没配置过」时的兜底默认值。
-// 化妆师改作息不用改代码、不用重新部署。
+// 【模型】一天可以开**多个时间范围**，分属上午/下午/晚上三段。
+// 例如某天下午拆成 13:00-15:00 和 15:00-17:00 两段，各接一位顾客。
 //
-// 有效时间的解析规则（前后端各一份，规则必须一致）：
-//   effective(date, slot) = overrides[date][slot] ?? 全局的 slot
-// 单日覆盖优先，没有就用全局默认。
+// 权威值存在数据库里（timeSlots 集合中 _id='slot_times' 的配置文档），
+// 代码里只有「还没配置过」时的兜底默认值。
+//
+// 配置文档长这样：
+//   {
+//     schedule: {                      // 默认日程：没有单独调整的日期都沿用
+//       morning:   [ {id:'morning', start:'09:30', end:'11:30'} ],
+//       afternoon: [ {id:'afternoon', start:'14:00', end:'17:00'} ],
+//       evening:   [ {id:'evening', start:'18:00', end:'21:00'} ],
+//     },
+//     overrides: {                     // 单日覆盖：只写被单独改过的那天/那一段
+//       '2026-12-12': { afternoon: [ {id:'w1', start:'13:00', end:'15:00'} ] },
+//     },
+//     seq: 3,                          // 时间范围 id 的生成计数器
+//     updateTime: <serverDate>
+//   }
+//
+// 有效时间范围 = overrides[date][part] ?? schedule[part]（单日覆盖优先，
+// 覆盖成空数组表示「这天这一段不接单」）。
+// 这条规则在 cloudfunctions/* 里也各抄了一份，改一处要改几处——两个目录不共享
+// 文件系统，只能人工同步。
+//
+// 【旧数据】旧版配置文档是 {morning:{start,end}, afternoon:{...}, evening:{...}}，
+// overrides 也是 {date:{morning:{start,end}}}。normalizeConfig() 会把旧形状
+// 自动转成新形状，id 沿用 morning/afternoon/evening —— 已经下过的旧预约
+// 因此还对得上，不会变成孤儿。
+//
+// 【日期文档】timeSlots/{date} 存这一天的**状态**，不存时间：
+//   { date:'2026-12-12', windows:{ 'afternoon': {open, booked, done, styles} } }
+// 旧文档是 {date, morning:{...}, afternoon:{...}, evening:{...}}，
+// normalizeDayDoc() 同样会自动转换（旧时段名直接当 id 用）。
+
+// ============ 三段（上午/下午/晚上）============
+const PART_DEFS = [
+  { key: 'morning', name: '上午' },
+  { key: 'afternoon', name: '下午' },
+  { key: 'evening', name: '晚上' },
+];
+const PART_KEYS = PART_DEFS.map(p => p.key);
 
 // 兜底默认值：只在配置文档还不存在时才会被用到
 const DEFAULT_SLOT_TIMES = {
@@ -14,16 +49,6 @@ const DEFAULT_SLOT_TIMES = {
   afternoon: { start: '14:00', end: '17:00' },
   evening: { start: '18:00', end: '21:00' },
 };
-
-// 三个时段的 key 和中文名。time（时间）不再写死，由配置决定。
-const SLOT_DEFS = [
-  { key: 'morning', name: '上午' },
-  { key: 'afternoon', name: '下午' },
-  { key: 'evening', name: '晚上' },
-];
-
-// 时段先后顺序，用于「越晚越靠上」这类排序
-const SLOT_ORDER = { morning: 0, afternoon: 1, evening: 2 };
 
 const DOW_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
@@ -60,71 +85,248 @@ function normHM(v) {
   return `${String(Number(m[1])).padStart(2, '0')}:${m[2]}`;
 }
 
-// 兜底的时段名映射（key → 时间段字符串）。
-// 预约文档自带的 slotName 才是权威值，这里只是它缺失时的退路。
-const SLOT_NAMES = {
-  morning: formatRange(DEFAULT_SLOT_TIMES.morning),
-  afternoon: formatRange(DEFAULT_SLOT_TIMES.afternoon),
-  evening: formatRange(DEFAULT_SLOT_TIMES.evening),
-};
-const SLOT_NAME_MAP = SLOT_NAMES;
+// ============ 规整 ============
 
-// 把服务端返回的配置整理成一份规整的时间表：
-//   { morning:{start,end}, afternoon:{...}, evening:{...},
-//     overrides: { 'YYYY-MM-DD': { morning:{start,end} } } }
-// 缺项/格式不对的地方一律退回默认值，保证前端永远拿到能渲染的东西。
-function normalizeSlotTimes(raw) {
-  const out = { overrides: {} };
-  SLOT_DEFS.forEach((s) => {
-    const t = raw && raw[s.key];
-    out[s.key] = (t && toMinutes(t.start) !== null && toMinutes(t.end) !== null)
-      ? { start: normHM(t.start), end: normHM(t.end) }
-      : { ...DEFAULT_SLOT_TIMES[s.key] };
-  });
-  const ov = raw && raw.overrides;
-  if (ov && typeof ov === 'object') {
-    Object.keys(ov).forEach((date) => {
-      const day = ov[date];
-      if (!day || typeof day !== 'object') return;
-      const clean = {};
-      SLOT_DEFS.forEach((s) => {
-        const t = day[s.key];
-        if (t && toMinutes(t.start) !== null && toMinutes(t.end) !== null) {
-          clean[s.key] = { start: normHM(t.start), end: normHM(t.end) };
-        }
-      });
-      if (Object.keys(clean).length) out.overrides[date] = clean;
+// 规整一个时间范围列表：补 id、校正时间格式、丢掉不认识的条目。
+// 允许两种输入：
+//   新格式 [{id,start,end}] / 旧格式 {morning:{start,end}, ...}
+function normalizeRangeList(raw, fallbackId) {
+  const out = [];
+  if (Array.isArray(raw)) {
+    raw.forEach((r, i) => {
+      if (!r || typeof r !== 'object') return;
+      const start = normHM(r.start);
+      const end = normHM(r.end);
+      if (toMinutes(start) === null || toMinutes(end) === null) return;
+      out.push({ id: String(r.id || `${fallbackId}${i + 1}`), start, end });
+    });
+    return out;
+  }
+  // 旧格式：{morning:{start,end}}
+  if (raw && typeof raw === 'object') {
+    // 旧格式二：单个时间范围 {start,end}（旧 overrides 的形状）
+    if (raw.start || raw.end) {
+      const start = normHM(raw.start);
+      const end = normHM(raw.end);
+      if (toMinutes(start) !== null && toMinutes(end) !== null) {
+        out.push({ id: fallbackId, start, end });
+      }
+      return out;
+    }
+    // 旧格式一：{morning:{start,end}, ...}
+    PART_KEYS.forEach((k) => {
+      const t = raw[k];
+      if (!t || typeof t !== 'object') return;
+      const start = normHM(t.start);
+      const end = normHM(t.end);
+      if (toMinutes(start) === null || toMinutes(end) === null) return;
+      out.push({ id: k, start, end });
     });
   }
   return out;
 }
 
-// 某一天某个时段的有效时间：单日覆盖优先，没有就用全局的
-function resolveSlotTime(slotTimes, date, slot) {
-  const base = (slotTimes && slotTimes[slot]) || DEFAULT_SLOT_TIMES[slot];
-  const day = slotTimes && slotTimes.overrides && slotTimes.overrides[date];
-  const ov = day && day[slot];
-  if (ov && toMinutes(ov.start) !== null && toMinutes(ov.end) !== null) return ov;
-  return base;
+// 把服务端返回的配置整理成规整的新结构：
+//   { schedule:{morning:[...],afternoon:[...],evening:[...]},
+//     overrides:{ 'YYYY-MM-DD': { morning:[...], ... } },
+//     seq:number }
+// 旧形状（旧 schedule 缺失 / overrides 是旧结构）在这里自动转换。
+function normalizeConfig(raw) {
+  const out = { schedule: {}, overrides: {}, seq: 0 };
+  if (!raw || typeof raw !== 'object') {
+    PART_KEYS.forEach(k => { out.schedule[k] = [{ id: k, ...DEFAULT_SLOT_TIMES[k] }]; });
+    return out;
+  }
+
+  const hasSchedule = !!(raw.schedule && typeof raw.schedule === 'object');
+  const src = hasSchedule ? raw.schedule : raw;
+  PART_KEYS.forEach((k) => {
+    const list = normalizeRangeList(src[k], k);
+    if (list.length) {
+      out.schedule[k] = list;
+      return;
+    }
+    // 空数组 = 明确表示「这一段没有时间段」（当天不接单），要保留，
+    // 不能退回兜底默认值 —— 否则「只接上午」这种设置会被悄悄改回去。
+    if (hasSchedule && Array.isArray(src[k])) {
+      out.schedule[k] = [];
+      return;
+    }
+    // 配置文档里根本没有这一段 → 兜底默认值
+    out.schedule[k] = [{ id: k, ...DEFAULT_SLOT_TIMES[k] }];
+  });
+
+  const ov = raw.overrides;
+  if (ov && typeof ov === 'object') {
+    Object.keys(ov).forEach((date) => {
+      const day = ov[date];
+      if (!day || typeof day !== 'object') return;
+      const clean = {};
+      PART_KEYS.forEach((k) => {
+        if (!Object.prototype.hasOwnProperty.call(day, k)) return;
+        const list = normalizeRangeList(day[k], k);
+        // 空数组也是有效覆盖（这天这一段不接单），要保留
+        clean[k] = list;
+      });
+      if (Object.keys(clean).length) out.overrides[date] = clean;
+    });
+  }
+
+  out.seq = Number(raw.seq) > 0 ? Number(raw.seq) : (out.overrides ? countIds(out) : 0);
+  return out;
 }
 
-// 这个格子的时间是不是被单独改过（和全局默认不一样）
-function isCustomTime(slotTimes, date, slot) {
-  const t = resolveSlotTime(slotTimes, date, slot);
-  const d = (slotTimes && slotTimes[slot]) || DEFAULT_SLOT_TIMES[slot];
-  return t.start !== d.start || t.end !== d.end;
+// 统计配置里已经用掉的最大 id 序号（旧的 w1/w2… 继续往后排，不会撞号）
+function countIds(cfg) {
+  let max = 0;
+  const scan = (list) => (list || []).forEach((r) => {
+    const m = /^w(\d+)$/.exec(String(r.id || ''));
+    if (m) max = Math.max(max, Number(m[1]));
+  });
+  PART_KEYS.forEach(k => scan(cfg.schedule[k]));
+  Object.keys(cfg.overrides || {}).forEach(d => {
+    PART_KEYS.forEach(k => scan(cfg.overrides[d][k]));
+  });
+  return max;
 }
 
-// 课程表的三行标题。WXML 不能调用 JS 函数，所以整行都要进 data。
-function buildSlotRows(slotTimes) {
-  return SLOT_DEFS.map((s, i) => ({
-    ...s,
+// 日期文档规整：旧的 {date, morning:{...}} 自动并进 windows 映射。
+// 旧时段名直接当 id 用 → 旧预约（bookings.slot='afternoon'）仍然对得上。
+// 两边都有时以 windows 为准（那是新结构，服务端已经在往里写）。
+function normalizeDayDoc(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  const out = { date: doc.date || '', windows: {} };
+  PART_KEYS.forEach((k) => {
+    const w = doc[k];
+    if (!w || typeof w !== 'object') return;
+    out.windows[k] = {
+      open: !!w.open,
+      booked: !!w.booked,
+      done: !!w.done,
+      styles: Array.isArray(w.styles) ? w.styles : [],
+    };
+  });
+  const win = doc.windows;
+  if (win && typeof win === 'object') {
+    Object.keys(win).forEach((id) => {
+      const w = win[id];
+      if (!w || typeof w !== 'object') return;
+      out.windows[id] = {
+        open: !!w.open,
+        booked: !!w.booked,
+        done: !!w.done,
+        styles: Array.isArray(w.styles) ? w.styles : [],
+      };
+    });
+  }
+  return out;
+}
+
+// ============ 查询 ============
+
+// 某一天某一段的有效时间范围列表（单日覆盖优先）
+function partRanges(cfg, date, part) {
+  const day = cfg && cfg.overrides && cfg.overrides[date];
+  if (day && Object.prototype.hasOwnProperty.call(day, part)) {
+    return Array.isArray(day[part]) ? day[part] : [];
+  }
+  return (cfg && cfg.schedule && cfg.schedule[part]) || [];
+}
+
+// 某一天三段的时间范围
+function dayRanges(cfg, date) {
+  const out = {};
+  PART_KEYS.forEach((k) => { out[k] = partRanges(cfg, date, k); });
+  return out;
+}
+
+// 某一天某一段有没有被单独调整过
+function hasDayOverride(cfg, date, part) {
+  const day = cfg && cfg.overrides && cfg.overrides[date];
+  return !!(day && Object.prototype.hasOwnProperty.call(day, part));
+}
+
+// 按 id 在某一天里找时间范围（跨三段找）。返回 {part, range} 或 null。
+function findRangeById(cfg, date, id) {
+  if (!id) return null;
+  const parts = dayRanges(cfg, date);
+  for (const k of PART_KEYS) {
+    const hit = (parts[k] || []).find(r => r.id === id);
+    if (hit) return { part: k, range: hit };
+  }
+  return null;
+}
+
+// 把配置里的时间范围和日期文档里的状态合成一份（网格渲染用）。
+// 返回 [{id, part, start, end, range, open, booked, done, styles, custom, span}]
+// span 是时长（分钟），网格用它把一个时段框的高度按比例分给各个时间范围。
+function windowsFor(cfg, date, part, state) {
+  const ranges = partRanges(cfg, date, part);
+  const custom = hasDayOverride(cfg, date, part);
+  return ranges.map((r) => {
+    const s = (state && state[r.id]) || {};
+    const start = toMinutes(r.start);
+    const end = toMinutes(r.end);
+    const span = (start !== null && end !== null && end > start) ? (end - start) : 60;
+    return {
+      id: r.id,
+      part,
+      start: r.start,
+      end: r.end,
+      range: formatRange(r),
+      open: !!s.open,
+      booked: !!s.booked,
+      done: !!s.done,
+      styles: Array.isArray(s.styles) ? s.styles : [],
+      custom,
+      span,
+    };
+  });
+}
+
+// 网格的行标题：上午/下午/晚上 + 默认日程的时间跨度。
+// 每天的时间范围可能各不相同（化妆师把某天下午拆成两段），行标题只能给一个
+// 「默认」的跨度，具体某天以按钮上的时间为准。
+function buildPartRows(cfg) {
+  return PART_DEFS.map((p, i) => ({
+    key: p.key,
+    name: p.name,
     _idx: i,
-    time: formatRange((slotTimes && slotTimes[s.key]) || DEFAULT_SLOT_TIMES[s.key]),
+    time: cfg ? partSpan(cfg, p.key) : '',
   }));
 }
 
-// 该时段是否已经过去（dateStr 为 YYYY-MM-DD；endTime 为 'HH:MM'；now 缺省取设备当前时间）
+// 默认日程里某一段的整体跨度（行标题上显示的时间），例如 '13:00-17:00'。
+// 单日调整过的时间不在这里体现（每一天都可能不一样，行标题放不下）。
+function partSpan(cfg, part) {
+  const list = (cfg && cfg.schedule && cfg.schedule[part]) || [];
+  if (!list.length) return '';
+  let minS = null;
+  let maxE = null;
+  list.forEach((r) => {
+    const s = toMinutes(r.start);
+    const e = toMinutes(r.end);
+    if (s === null || e === null) return;
+    if (minS === null || s < minS) minS = s;
+    if (maxE === null || e > maxE) maxE = e;
+  });
+  if (minS === null) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(Math.floor(minS / 60))}:${p(minS % 60)}-${p(Math.floor(maxE / 60))}:${p(maxE % 60)}`;
+}
+
+// 一份预约的开始时刻（用来排序）。优先查配置里的时间范围，
+// 查不到就从预约自带的 slotName 快照里切。
+function bookingStart(cfg, b) {
+  const hit = findRangeById(cfg, b.date, b.slot);
+  if (hit) return toMinutes(hit.range.start);
+  const snap = String((b && b.slotName) || '').split('-')[0];
+  return toMinutes(snap);
+}
+
+// ============ 时间判定 ============
+
+// 该时间范围是否已经过去（dateStr 为 YYYY-MM-DD；endTime 为 'HH:MM'；now 缺省取设备当前时间）
 //
 // 结束时刻来自配置（有效时间的 end），不再是写死的整数小时——
 // 原来 SLOT_END_HOUR 上午写 11 点、实际时段到 11:30，白白少卖半小时。
@@ -138,7 +340,7 @@ function isSlotExpired(dateStr, endTime, now) {
   return cur.getHours() * 60 + cur.getMinutes() >= end;
 }
 
-// 该时段是否已经**开始**（dateStr 为 YYYY-MM-DD；startTime 为 'HH:MM'；now 缺省取设备当前时间）
+// 该时间范围是否已经**开始**（dateStr 为 YYYY-MM-DD；startTime 为 'HH:MM'；now 缺省取设备当前时间）
 //
 // 「开始时间即截止」：晚上 18:00-21:00 的时段，过了 18:00 顾客端就显示「已超时」，
 // 不能再约——临时约对化妆师不利（只剩一两小时，妆造根本做不完）。
@@ -191,20 +393,25 @@ function computeWeekDates(weekOffset) {
 }
 
 module.exports = {
-  SLOT_DEFS,
-  SLOT_NAMES,
-  SLOT_NAME_MAP,
-  SLOT_ORDER,
+  PART_DEFS,
+  PART_KEYS,
   DEFAULT_SLOT_TIMES,
   DOW_LABELS,
   STATUS_TEXT,
   formatRange,
   toMinutes,
   normHM,
-  normalizeSlotTimes,
-  resolveSlotTime,
-  isCustomTime,
-  buildSlotRows,
+  normalizeRangeList,
+  normalizeConfig,
+  normalizeDayDoc,
+  partRanges,
+  dayRanges,
+  hasDayOverride,
+  findRangeById,
+  windowsFor,
+  buildPartRows,
+  partSpan,
+  bookingStart,
   formatDate,
   isSlotExpired,
   isSlotStarted,

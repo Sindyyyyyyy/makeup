@@ -16,15 +16,11 @@
     <view class="nav-btn" bindtap="nextWeek">{{L.index.nextWeek}}</view>
   </view>
 
-  <!-- 图例 -->
+<!-- 图例（顾客端只显示可约/已占/我的三种格子：没开放的时间范围不显示） -->
   <view class="legend">
     <view class="legend-item">
       <view class="legend-dot dot-available"></view>
       <text>{{L.index.legendAvailable}}</text>
-    </view>
-    <view class="legend-item">
-      <view class="legend-dot dot-locked"></view>
-      <text>{{L.index.legendLocked}}</text>
     </view>
     <view class="legend-item">
       <view class="legend-dot dot-taken"></view>
@@ -49,56 +45,26 @@
       </view>
     </view>
 
-    <!-- 时段行 -->
-    <view wx:for="{{slots}}" wx:for-item="slot" wx:key="key" class="row slot-row">
+<!-- 时段行。part-{{slot.key}} 用来给三段分别设高度（晚上不接妆 → 矮一半） -->
+    <view wx:for="{{slots}}" wx:for-item="slot" wx:key="key" class="row slot-row part-{{slot.key}}">
       <view class="cell time-label">
-        <!-- 时段名按 key 取字典，存库的 slot 值本来就是 morning/afternoon/evening -->
+        <!-- 时段名按 key 取字典（上午/下午/晚上）。存库的 slot 是时间范围的 id -->
         <view class="slot-name">{{L.slot[slot.key]}}</view>
         <view class="slot-time">{{slot.time}}</view>
       </view>
       <view wx:for="{{weekDates}}" wx:for-item="date" wx:key="date" class="cell slot-cell">
-        <block wx:if="{{grid[slot._idx][date._idx].status === 'available'}}">
-          <view class="slot-btn available {{grid[slot._idx][date._idx].custom ? 'has-time' : ''}}"
-                bindtap="onSlotTap"
-                data-date="{{date.date}}" data-slot="{{slot.key}}"
-                data-name="{{L.slot[slot.key]}}"
-                data-time="{{grid[slot._idx][date._idx].time}}"
-                data-status="available"
-                data-styles="{{grid[slot._idx][date._idx].slotState.styles}}">
-            <!-- 这一天的时间被化妆师单独改过时，把准时间竖排显示出来
-                 （格子只有 67rpx 宽，'10:00-12:00' 横排不下） -->
-            <block wx:if="{{grid[slot._idx][date._idx].custom}}">
-              <text class="cell-time">{{grid[slot._idx][date._idx].tStart}}</text>
-              <text class="cell-time">{{grid[slot._idx][date._idx].tEnd}}</text>
-            </block>
-            <text>{{L.index.slotAvailable}}</text>
-          </view>
-        </block>
-        <block wx:elif="{{grid[slot._idx][date._idx].status === 'mine'}}">
-          <view class="slot-btn mine">
-            <text>{{L.index.slotMine}}</text>
-          </view>
-        </block>
-        <block wx:elif="{{grid[slot._idx][date._idx].status === 'taken'}}">
-          <view class="slot-btn taken">
-            <text>{{L.index.slotTaken}}</text>
-          </view>
-        </block>
-        <block wx:elif="{{grid[slot._idx][date._idx].status === 'expired'}}">
-          <view class="slot-btn expired">
-            <text>{{L.index.slotExpired}}</text>
-          </view>
-        </block>
-        <block wx:elif="{{grid[slot._idx][date._idx].status === 'past'}}">
-          <view class="slot-btn past">
-            <text>{{L.index.slotPast}}</text>
-          </view>
-        </block>
-        <block wx:else>
-          <view class="slot-btn locked">
-            <text>{{L.index.slotLocked}}</text>
-          </view>
-        </block>
+        <!-- 一个时段框里可能有多个时间范围，竖着排。按钮高度按时长分摊：
+             只开一段占满整个框，开两段就各占一半 -->
+        <view wx:for="{{grid[slot._idx][date._idx]}}" wx:for-item="w" wx:key="id"
+              class="slot-btn {{w.status}}"
+              style="flex: {{w.span}} 1 0px;"
+              bindtap="onSlotTap"
+              data-date="{{date.date}}" data-slot="{{w.id}}" data-part="{{w.part}}"
+              data-time="{{w.time}}" data-status="{{w.status}}" data-styles="{{w.styles}}">
+          <text class="cell-time">{{w.tStart}}</text>
+          <text class="cell-time">{{w.tEnd}}</text>
+          <text class="cell-status">{{w.status === 'mine' ? L.index.slotMine : (w.status === 'taken' ? L.index.slotTaken : L.index.slotAvailable)}}</text>
+        </view>
       </view>
     </view>
   </view>

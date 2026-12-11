@@ -2,8 +2,8 @@
 // 按身份渲染两套完全不同的界面：顾客看预约课表，化妆师看管理后台。
 // 视图模式由 utils/role.js 的 currentMode() 判定（admin_token 与 admin_mode 分离）。
 const {
-  SLOT_DEFS, SLOT_NAME_MAP, SLOT_ORDER, computeWeekDates, isSlotStarted, toMinutes,
-  buildSlotRows, normalizeSlotTimes, resolveSlotTime, isCustomTime, formatRange, formatDate,
+  PART_DEFS, computeWeekDates, isSlotStarted, toMinutes,
+  normalizeConfig, normalizeDayDoc, windowsFor, buildPartRows, bookingStart, formatDate,
 } = require('../../utils/slots.js');
 const { emptyForm, toForm, missingFields, sameForm, sameList, fetchedAt, markFetched, clearFetched } = require('../../utils/profileInfo');
 const { currentMode, syncTabBar, setMode } = require('../../utils/role.js');
@@ -12,6 +12,7 @@ const { getLang, getDict, t, listJoin } = require('../../utils/i18n.js');
 
 // 节流窗口：60 秒内不重复拉取同一批数据（云开发免费版每月仅 20 万次调用额度）
 const LOAD_TTL = 60 * 1000;
+
 
 // 「化妆注意事项」的临时链接**不再缓存**，每次打开弹窗都现取。
 // 以前图是固定的一张，缓存 90 分钟省一次云调用；现在图由化妆师随时可换，
@@ -24,11 +25,13 @@ Page({
   data: {
     // true=化妆师后台，false=顾客预约。决定整页渲染哪一套界面
     adminMode: false,
-    // 三行时段标题（含时间）。时间是数据不是代码，loadSchedule 拿到配置后重建
-    slots: buildSlotRows(null),
+    // 三行（上午/下午/晚上）标题。时间是数据不是代码，loadSchedule 拿到配置后重建
+slots: buildPartRows(null),
     weekOffset: 0,
     weekDates: [],
     weekRange: '',
+    // grid[段索引][日期索引] = 那天这一段的**时间范围按钮数组**
+    // 一个时段框里可能有多个时间范围，竖着排（例如下午拆成 13-15、15-17）
     grid: [[], [], []],
     myBookings: [],
     showModal: false,
@@ -98,8 +101,13 @@ Page({
     // 切回顾客端时 applyMode 会把 _loadedAt 清零，这里自然触发一次重拉。
     this.applyMode(currentMode());
 
-    // 化妆师不需要课程表和本人资料，别白打两次云函数
-    if (this.data.adminMode) return;
+    // 化妆师不需要顾客端课表和本人资料，别白打两次云函数
+    if (this.data.adminMode) {
+      // 从「时间管理」页返回时，后台的时段起止时间可能改了 → 课程表重拉一次
+      const panel = this.selectComponent('#adminPanel');
+      if (panel && panel.reloadScheduleGridIfNeeded) panel.reloadScheduleGridIfNeeded();
+      return;
+    }
 
     // tabBar 页面每次切回来都会触发 onShow。60 秒内且本地无变更时直接跳过，
     // 避免反复切 tab 每次都打两次云函数。下拉刷新仍可强制拉取。
@@ -202,26 +210,15 @@ Page({
   // 只管顾客端。后台课程表按化妆师的决定仍按**结束**时间判断「时段已过」，
   // 两边规则不同是刻意的，不要在这里去动后台。
 
-  // 把「已经开始、但还停在可约/暂未开放/已占」的格子换成「已超时」。
-  // 顺序和 loadSchedule 建格子时一致（我的 > 已过期 > 其他），
-  // 所以「我的」和「时段已过」两种不会被这里改掉。
+  // 把「已经开始」的时间范围从可约里去掉。
+  // 直接用缓存的原始数据重算一遍网格（buildGrid 是纯函数），不发云函数调用 ——
+  // 只刷新显示状态。
   applyTimeGuard() {
-    const grid = this.data.grid;
-    const weekDates = this.data.weekDates;
-    if (!grid.length || !weekDates.length) return;
-    let changed = false;
-    const next = grid.map((row) => row.map((cell, d) => {
-      if (!cell) return cell;
-      if (cell.status !== 'available' && cell.status !== 'locked' && cell.status !== 'taken') return cell;
-      const day = weekDates[d];
-      if (!day || !isSlotStarted(day.date, cell.tStart)) return cell;
-      changed = true;
-      return { ...cell, status: 'expired' };
-    }));
-    if (changed) this.setData({ grid: next });
+    if (!this._cfg) return;
+    this.buildGrid();
   },
 
-  // 定时到点重算：找出今天最近的、还没开始的时段开始时刻，到点再算一次。
+  // 定时到点重算：找出今天最近的、还没开始的时间范围开始时刻，到点再算一次。
   // 只排一个定时器（不是轮询），算完重新挂上，所以切走页面/长时间停留都不会漏。
   scheduleGuard() {
     this.clearGuard();
@@ -232,18 +229,19 @@ Page({
     const now = new Date();
     const today = formatDate(now);
     let nextAt = null;
-    grid.forEach((row) => row.forEach((cell, d) => {
-      if (!cell) return;
-      if (cell.status !== 'available' && cell.status !== 'locked' && cell.status !== 'taken') return;
-      const day = weekDates[d];
-      if (!day || day.date !== today) return;
-      const start = toMinutes(cell.tStart);
-      if (start === null) return;
-      // 分钟数交给 Date 归一化（1080 分 = 次日 18:00，正好等于 18:00）
-      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, start, 0, 0);
-      const ms = at.getTime();
-      if (ms <= now.getTime()) return; // 已经开始的交给 applyTimeGuard
-      if (nextAt === null || ms < nextAt) nextAt = ms;
+    grid.forEach((row) => row.forEach((list, d) => {
+      (list || []).forEach((w) => {
+        if (w.status !== 'available') return;
+        const day = weekDates[d];
+        if (!day || day.date !== today) return;
+        const start = toMinutes(w.tStart);
+        if (start === null) return;
+        // 分钟数交给 Date 归一化（1080 分 = 次日 18:00，正好等于 18:00）
+        const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, start, 0, 0);
+        const ms = at.getTime();
+        if (ms <= now.getTime()) return; // 已经开始的交给 applyTimeGuard
+        if (nextAt === null || ms < nextAt) nextAt = ms;
+      });
     }));
     if (nextAt === null) return;
     this._guardTimer = setTimeout(() => {
@@ -285,102 +283,113 @@ Page({
       throw new Error((res.result && res.result.message) || '时段加载失败');
     }
 
+    // 每天一份日期文档，记着哪些时间范围开放/被约了
     const tsMap = {};
-    (res.result.timeSlots || []).forEach(r => { tsMap[r.date] = r; });
-
-    // 时段配置（全局三段 + 单日覆盖）。服务端随 listWeekSchedule 一起带回来，
-    // 不为了取时间再多打一次云函数调用。缺字段时 normalizeSlotTimes 退回默认值。
-    const slotTimes = normalizeSlotTimes(res.result.slotTimes);
-    this._slotTimes = slotTimes;
-
-    // 服务端返回的是本人全部预约（不限本周），网格只认本周且仍占用中的
-    const weekSet = new Set(weekDates.map(d => d.date));
-    const myBkMap = {};
-    (res.result.myBookings || []).forEach(b => {
-      if (!weekSet.has(b.date)) return;
-      if (b.status !== 'pending' && b.status !== 'confirmed') return;
-      myBkMap[`${b.date}_${b.slot}`] = b._id;
+    (res.result.timeSlots || []).forEach((r) => {
+      const doc = normalizeDayDoc(r);
+      if (doc && doc.date) tsMap[doc.date] = doc;
     });
 
-    // 越晚的越靠上：日期倒序，同一天按晚上→下午→上午排。
-    // 不能靠数据库 orderBy('slot','desc')，那会按字母序排成 evening/morning/afternoon
-    const myBookings = (res.result.myBookings || [])
-      .slice()
-      .sort((a, b) => {
-        if (a.date !== b.date) return a.date < b.date ? 1 : -1;
-        const ra = SLOT_ORDER[a.slot] == null ? -1 : SLOT_ORDER[a.slot];
-        const rb = SLOT_ORDER[b.slot] == null ? -1 : SLOT_ORDER[b.slot];
-        return rb - ra;
-      })
-      .map(b => ({
-        ...b,
-        // 预约自带的时间段快照才是权威值（化妆师改过时间它会跟着更新），
-        // SLOT_NAME_MAP 只是它缺失时的兜底。
-        slotLabel: b.slotName || SLOT_NAME_MAP[b.slot] || b.slot,
-        // 评价挂在预约文档上（bookings.review），listWeekSchedule 返回整条文档，
-        // 所以这里本地就能判断「评价过没有」——不用多打一次云函数调用。
-        hasReview: !!(b.review && b.review.content),
-      }));
+    // 时段配置（默认日程 + 单日覆盖）。服务端随 listWeekSchedule 一起带回来，
+    // 不为了取时间再多打一次云函数调用。缺字段时 normalizeConfig 退回默认值。
+    // 新服务端返回 config，旧服务端返回 slotTimes，两个都认。
+    const cfg = normalizeConfig(res.result.config || res.result.slotTimes);
+    this._cfg = cfg;
+    this._tsMap = tsMap;
+    this._myBookings = res.result.myBookings || [];
 
-    const grid = [[], [], []];
-    for (let s = 0; s < SLOT_DEFS.length; s++) {
-      const slotKey = SLOT_DEFS[s].key;
-      for (let d = 0; d < weekDates.length; d++) {
-        const day = weekDates[d];
-        const key = `${day.date}_${slotKey}`;
-
-        // 这一格的有效时间段（单日覆盖优先）和「是否被单独改过」
-        const eff = resolveSlotTime(slotTimes, day.date, slotKey);
-        const time = formatRange(eff);
-        const custom = isCustomTime(slotTimes, day.date, slotKey);
-
-        if (myBkMap[key]) {
-          grid[s][d] = { status: 'mine', bookingId: myBkMap[key], time, tStart: eff.start, tEnd: eff.end, custom };
-          continue;
-        }
-        // 已过去的日期一律不可预约，标「时段已过」而不是「暂未开放」——
-        // 那天只是过去了，和化妆师有没有开放是两回事
-        if (day.isPast) {
-          grid[s][d] = { status: 'past', slotState: null, time, tStart: eff.start, tEnd: eff.end, custom };
-          continue;
-        }
-
-        // 当天已过**开始**时刻的时段同样不可预约：晚上 18:00-21:00 的时段过了 18:00
-        // 就显示「已超时」，不能再约——临时约对化妆师不利（只剩一两小时，妆造做不完）。
-        // 注意判的是**开始**时刻而不是结束时刻：按结束时刻判的话，20:00 还能约
-        // 18:00-21:00，等于让顾客在时段进行中临时下单。
-        // 开始时刻取这一格的有效时间（配置里的值，不是写死的整数小时）。
-        // 只是前端体验，服务端 createBooking 还会再校验一次。
-        if (isSlotStarted(day.date, eff.start)) {
-          grid[s][d] = { status: 'expired', slotState: null, time, tStart: eff.start, tEnd: eff.end, custom };
-          continue;
-        }
-
-        const ts = tsMap[day.date];
-        const slotState = ts ? ts[slotKey] : null;
-        if (slotState && typeof slotState === 'object') {
-          if (slotState.booked === true) {
-            grid[s][d] = { status: 'taken', slotState, time, tStart: eff.start, tEnd: eff.end, custom };
-          } else if (slotState.open !== true) {
-            grid[s][d] = { status: 'locked', slotState, time, tStart: eff.start, tEnd: eff.end, custom };
-          } else {
-            grid[s][d] = { status: 'available', slotState, time, tStart: eff.start, tEnd: eff.end, custom };
-          }
-        } else {
-          grid[s][d] = { status: 'locked', slotState: null, time, tStart: eff.start, tEnd: eff.end, custom };
-        }
-      }
-    }
-    // 行标题上的时间用全局配置
-    this.setData({ grid, myBookings, slots: buildSlotRows(slotTimes) });
-    // 挂上「到点自动翻成已超时」的定时器（顾客 17:00 打开页面，18:00 那一格
-    // 会自己变成「已超时」，不用等她下拉刷新）
+    this.buildGrid();
+    // 挂上「到点自动翻成已过时」的定时器（顾客 17:00 打开页面，18:00 那一格
+    // 会自己从「可约」里消失，不用等她下拉刷新）
     this.scheduleGuard();
     this._loadedAt = Date.now();
     this._dirty = false;
   },
 
   // ============ 预约流程 ============
+
+  // 按「日期 × 上/下午/晚上」算出网格。
+  //
+  // 一个时段框里可能有多个时间范围（化妆师把某天下午拆成 13:00-15:00 和
+  // 15:00-17:00），每个时间范围一个按钮，竖着排在这个框里。按钮高度按时间
+  // 范围的时长分摊：只开一段就占满整个框，开两段就各占一半。
+  //
+  // 顾客端只显示「可约 / 已占 / 我的」三种——没开放的时间范围不显示，
+  // 页面更清爽。后台课程表则全部显示（化妆师要看到哪些还没开放）。
+  buildGrid() {
+    const cfg = this._cfg || normalizeConfig(null);
+    const tsMap = this._tsMap || {};
+    const weekDates = this.data.weekDates;
+
+    // 本人本周仍占用中的预约（pending / confirmed）
+    const myBkMap = {};
+    (this._myBookings || []).forEach((b) => {
+      if (!weekDates.some(d => d.date === b.date)) return;
+      if (b.status !== 'pending' && b.status !== 'confirmed') return;
+      myBkMap[`${b.date}_${b.slot}`] = b._id;
+    });
+
+    const grid = [[], [], []];
+    PART_DEFS.forEach((part, pIdx) => {
+      weekDates.forEach((day, dIdx) => {
+        const doc = tsMap[day.date];
+        const state = doc ? doc.windows : null;
+        const list = windowsFor(cfg, day.date, part.key, state);
+        const row = [];
+        list.forEach((w) => {
+          const mine = myBkMap[`${day.date}_${w.id}`];
+          let status;
+          if (mine) {
+            status = 'mine';
+          } else if (day.isPast) {
+            return;                       // 过去的日期不显示
+          } else if (w.booked) {
+            status = 'taken';
+          } else if (!w.open) {
+            return;                       // 没开放的时间范围不显示
+          } else if (isSlotStarted(day.date, w.start)) {
+            return;                       // 已经开始的不能再约（临时约对化妆师不利）
+          } else {
+            status = 'available';
+          }
+          const span = toMinutes(w.end) - toMinutes(w.start);
+          row.push({
+            id: w.id,
+            part: part.key,
+            status,
+            bookingId: mine || '',
+            time: w.range,
+            tStart: w.start,
+            tEnd: w.end,
+            styles: w.styles,
+            // 按钮高度按时长分摊（分钟数），默认 60 防止算错时高度为 0
+            span: span > 0 ? span : 60,
+          });
+        });
+        grid[pIdx][dIdx] = row;
+      });
+    });
+
+    // 我的预约：同一天按开始时刻倒序（晚的在前）
+    const myBookings = (this._myBookings || [])
+      .slice()
+      .sort((a, b) => {
+        if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+        const ra = bookingStart(cfg, a);
+        const rb = bookingStart(cfg, b);
+        return (rb == null ? -1 : rb) - (ra == null ? -1 : ra);
+      })
+      .map(b => ({
+        ...b,
+        // 预约自带的时间段快照才是权威值（化妆师改过时间它会跟着更新）
+        slotLabel: b.slotName || b.slot,
+        // 评价挂在预约文档上（bookings.review），本地就能判断「评价过没有」
+        hasReview: !!(b.review && b.review.content),
+      }));
+
+    this.setData({ grid, myBookings, slots: buildPartRows(cfg) });
+  },
+
   // 昵称与个人信息唯一来源是 users 文档（个人中心写入）：
   // 先读本地缓存秒开，再拉云端校准
   async loadProfile() {
@@ -421,17 +430,18 @@ Page({
   },
 
   onSlotTap(e) {
-    const { date, slot, name, time, status, styles } = e.currentTarget.dataset;
+    const { date, slot, part, time, status, styles } = e.currentTarget.dataset;
     if (status !== 'available') return;
 
     const list = Array.isArray(styles) ? styles : [];
+    // 段名（上午/下午/晚上）取字典；存库的 slot 是时间范围的 id，不是段名
+    const partName = (part && this.data.L && this.data.L.slot) ? (this.data.L.slot[part] || '') : '';
     this.setData({
       showModal: true,
       modalDate: date,
       modalSlot: slot,
-      // 时段名（本地化）+ 这一格的**有效时间段**（单日覆盖优先），
-      // 顾客下单前看得到准时间，不会白跑一趟
-      modalInfo: `${date} ${name || ''} ${time || ''}`.trim(),
+      // 顾客下单前看得到准时间（哪一段、有多长），不会白跑一趟
+      modalInfo: `${date} ${partName} ${time || ''}`.trim(),
       modalStyles: list,
       selectedStyle: list.length === 1 ? 0 : -1,
     });

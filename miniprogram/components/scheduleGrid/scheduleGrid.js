@@ -1,10 +1,19 @@
 // components/scheduleGrid/scheduleGrid.js - 课程表（唯一副本）
-// 化妆师后台首页 components/adminPanel 与「时间管理」页之前的时段管理页共用这一份，
-// 两边的开关时段 / 设妆造 / 看顾客详情行为因此天然一致。
+// 化妆师后台首页（components/adminPanel）里的课程表。
+//
+// 一个「时段框」（某一天的上午/下午/晚上）里可能有**多个时间范围**：
+// 化妆师把某天下午拆成 13:00-15:00 和 15:00-17:00，两段各接一位顾客。
+// 每个时间范围一个按钮，竖着排在这个框里，按钮高度按时间范围时长分摊：
+// 只开一段 → 占满整个框；开两段 → 各占一半。
+//
+// 时间范围的**起止时间**在「时间管理」页改（pages/adminSlots）：
+// 那里有一个简易课程表，点某一天的某个时段就能把它拆成几段。
+// 这里只管开关预约、设妆造、看顾客详情。
+//
 // 方法必须放在 methods 下：Component 会静默丢弃顶层方法。
 const {
-  SLOT_DEFS, computeWeekDates, isSlotExpired,
-  buildSlotRows, normalizeSlotTimes, resolveSlotTime, isCustomTime, formatRange, normHM,
+  PART_DEFS, computeWeekDates, isSlotExpired,
+  normalizeConfig, normalizeDayDoc, windowsFor, buildPartRows,
 } = require('../../utils/slots.js');
 const { isLoggedIn } = require('../../utils/role.js');
 const styleCache = require('../../utils/styleCache.js');
@@ -16,22 +25,21 @@ const TOKEN_KEY = 'admin_token';
 // 截断（拆成多个子节点时它们会变成 flex item，截断粒度会变成「条」而不是「行」）。
 const TIPS_TEXT = [
   '· 点击格子可开放/关闭该时段，并添加该时段可画的妆造与价格',
+  '· 一个时段框里可以有多个时间段（例如下午拆成 13:00-15:00、15:00-17:00），竖着排',
   '· 开放后顾客即可预约该时段，并在下单时选择妆造',
   '· 已有预约的时段无法关闭，请先在预约列表中处理',
   '· 已完成的时段默认不可点击，妆造与状态均已锁定',
   '· 今天以前的时段除「已完成」外一律显示「时段已过」，不再接受修改',
   '· 当天已过结束时刻且无人预约的时段（如 11 点后的上午）也显示「时段已过」；已预约/已完成的仍保留原状态，方便查看和处理',
-  '· 格子右上角的 ⏱ 表示这一天的这个时段被单独改过时间，点开弹窗点「改这天」可以调；每天的默认起止时间在「时间管理」里改',
+  '· 每个时间段的起止时间在「时间管理」里改：点某一天的上午/下午/晚上，就能把它拆成几段',
 ].join('\n');
 
-// 网格单元格的统一形状。buildGrid（整周拉取）和 patchCell（改完一处就地打补丁）
-// 共用这个函数，两条路径产出的结构必须完全一致，否则打补丁的格子会和别的格子
-// 在视图层长得不一样。
+// 网格单元格的统一形状。buildGrid 统一产出，弹窗和打补丁都读它。
 //
 // past 是「这一格不该再改了」，跟 open/booked/done 无关，显示成「时段已过」并置灰
 // （和顾客端首页一致）。两种来源：
 //   1. pastDate —— 整个日期已经过去了。除「已完成」外一律算。
-//   2. expiredSlot —— 就是今天，且这个时段的结束时刻已过（如上午 11 点后再看
+//   2. expiredSlot —— 就是今天，且这个时间范围的结束时刻已过（如上午 11 点后再看
 //      09:30-11:30）。没有预约的格子这时也翻篇了；已有预约或已完成的要留着，
 //      她还得靠这一格看到「这天有人来过」并去处理。
 //
@@ -39,28 +47,25 @@ const TIPS_TEXT = [
 // pending → rejected（booked 置回 false）、confirmed → completed（done 置 true），
 // 所以规则 1 落到的几乎总是这两种已结算状态，不必靠格子自己去猜。
 //
-// tm 是这一格的**有效时间段**（单日覆盖优先，来自时段时间配置）：
-//   { range:'09:30-11:30', start:'09:30', end:'11:30', custom:false }
-// custom 为真表示这一天的这个时段被单独改过时间，界面上标一个小钟。
-function toCell(slotState, pastDate, expiredSlot, tm) {
-  const s = (slotState && typeof slotState === 'object') ? slotState : null;
-  const open = !!(s && s.open);
-  const booked = !!(s && s.booked);
-  const done = !!(s && s.done);
-  const t = tm || { range: '', start: '', end: '', custom: false };
+// custom 为真表示这一天的这一段被单独调整过时间，界面上标一个小钟。
+function toCell(w, pastDate, expiredSlot) {
   return {
-    open,
-    booked,
-    done,
-    styles: s && Array.isArray(s.styles) ? s.styles : [],
-    past: done ? false : (!!pastDate || (!!expiredSlot && !booked)),
-    // 只表示「就是今天且这个时段的结束时刻已过」，整个日期过去的格子不算，
+    id: w.id,
+    part: w.part,
+    open: !!w.open,
+    booked: !!w.booked,
+    done: !!w.done,
+    styles: Array.isArray(w.styles) ? w.styles : [],
+    past: w.done ? false : (!!pastDate || (!!expiredSlot && !w.booked)),
+    // 只表示「就是今天且这个时间范围的结束时刻已过」，整个日期过去的格子不算，
     // 用来区分点击时给哪句提示
     expired: !!expiredSlot && !pastDate,
-    time: t.range,
-    tStart: t.start,
-    tEnd: t.end,
-    custom: !!t.custom,
+    time: w.range,
+    tStart: w.start,
+    tEnd: w.end,
+    custom: !!w.custom,
+    // 按钮高度按时间范围时长分摊（分钟数）
+    span: w.span,
   };
 }
 
@@ -76,26 +81,25 @@ Component({
     weekOffset: 0,
     weekDates: [],
     weekRange: '',
-    slots: buildSlotRows(null),
+    slots: buildPartRows(null),
+    // grid[段索引][日期索引] = 那天这一段的时间范围按钮数组（后台全部显示，
+    // 化妆师要看到哪些还没开放）
     grid: [[], [], []],
     loading: false,
     // 妆造编辑弹窗
     showStyleModal: false,
     modalDate: '',
     modalSlot: '',
+    modalPart: '',
     modalSlotName: '',
+    // 弹窗里只读显示这一段的时间（改时间请到「时间管理」页）
+    modalTimeRange: '',
     modalIsOpen: false,
     modalBooked: false,
     modalDone: false,
     modalStyles: [],
     quickStyles: [],
     saving: false,
-    // 弹窗里「改这一天的时间」的那一小块
-    showTimeEdit: false,
-    modalTimeRange: '',
-    timeStart: '',
-    timeEnd: '',
-    timeCustom: false,
     // 只读顾客信息弹窗
     showUserProfile: false,
     userInfo: null,
@@ -111,9 +115,10 @@ Component({
   lifetimes: {
     attached() {
       this.applyWeek(0);
-      // 时段时间配置：全局三段 + 单日覆盖。服务端随 adminListSlots 一起带回来，
+      // 时段配置：默认日程 + 单日覆盖。服务端随 adminListSlots 一起带回来，
       // 不为了取时间再多打一次云函数调用。
-      this._times = normalizeSlotTimes(null);
+      this._cfg = normalizeConfig(null);
+      this._tsMap = {};
       if (this.data.active && isLoggedIn()) {
         this.loadSlots();
         // 妆造库不进弹窗就没用，但快捷按钮是弹窗里最常点的东西，先拉好省得她等
@@ -160,18 +165,6 @@ Component({
       this.triggerEvent('authfail');
     },
 
-    // 某一格的有效时间段（单日覆盖优先）+ 是否被单独改过
-    cellTime(date, slot) {
-      const times = this._times || normalizeSlotTimes(null);
-      const eff = resolveSlotTime(times, date, slot);
-      return {
-        range: formatRange(eff),
-        start: eff.start,
-        end: eff.end,
-        custom: isCustomTime(times, date, slot),
-      };
-    },
-
     async loadSlots() {
       const weekDates = this.data.weekDates;
       if (!weekDates.length || !isLoggedIn()) return;
@@ -187,10 +180,14 @@ Component({
         });
         if (res.result && res.result.success) {
           const tsMap = {};
-          res.result.slots.forEach(s => { tsMap[s.date] = s; });
-          // 时段时间配置（全局三段 + 单日覆盖）跟着这次调用一起回来
-          this._times = normalizeSlotTimes(res.result.slotTimes);
-          this.buildGrid(tsMap);
+          (res.result.slots || []).forEach((s) => {
+            const doc = normalizeDayDoc(s);
+            if (doc && doc.date) tsMap[doc.date] = doc;
+          });
+          // 时段配置（默认日程 + 单日覆盖）跟着这次调用一起回来
+          this._tsMap = tsMap;
+          this._cfg = normalizeConfig(res.result.config || res.result.slotTimes);
+          this.buildGrid();
         } else if (res.result && res.result.code === 'UNAUTHORIZED') {
           this.handleAuthFail();
         } else {
@@ -204,71 +201,40 @@ Component({
       }
     },
 
-    buildGrid(tsMap) {
+    // 按「日期 × 上/下午/晚上」算出网格。
+    // 每个时段框里排该天的**全部**时间范围（后台要把没开放的也显示出来，
+    // 否则她不知道还能开哪一段）。
+    buildGrid() {
+      const cfg = this._cfg || normalizeConfig(null);
+      const tsMap = this._tsMap || {};
       const dates = this.data.weekDates;
       const grid = [[], [], []];
-      for (let s = 0; s < SLOT_DEFS.length; s++) {
-        const slotKey = SLOT_DEFS[s].key;
-        for (let d = 0; d < dates.length; d++) {
-          const ts = tsMap[dates[d].date];
-          const tm = this.cellTime(dates[d].date, slotKey);
-          grid[s][d] = toCell(
-            ts ? ts[slotKey] : null,
-            dates[d].isPast,
-            isSlotExpired(dates[d].date, tm.end),
-            tm,
-          );
-        }
-      }
-      // 行标题上的时间用全局配置
-      this.setData({ grid, slots: buildSlotRows(this._times) });
+      PART_DEFS.forEach((part, pIdx) => {
+        dates.forEach((day, dIdx) => {
+          const doc = tsMap[day.date];
+          const state = doc ? doc.windows : null;
+          const list = windowsFor(cfg, day.date, part.key, state);
+          grid[pIdx][dIdx] = list.map((w) => toCell(
+            { ...w, part: part.key },
+            day.isPast,
+            isSlotExpired(day.date, w.end),
+          ));
+        });
+      });
+      this.setData({ grid, slots: buildPartRows(cfg) });
     },
 
-    // 就地更新一个格子。adminSetTimeSlot 会在响应里回传它刚写进去的那个时段，
-    // 所以「保存妆造」「关闭时段」不必再把整周时段表重拉一遍——原来每次保存都要
-    // 多花一次云函数调用外加 7 天 × 3 个时段的响应体积。
-    // 下拉刷新 / 翻周仍然全量重拉，所以数据不会因为打补丁而长期偏离服务端。
-    patchCell(date, slot, slotState) {
-      const sIdx = SLOT_DEFS.findIndex(s => s.key === slot);
-      const dIdx = this.data.weekDates.findIndex(d => d.date === date);
-      if (sIdx < 0 || dIdx < 0) return;
-      const info = this.data.weekDates[dIdx];
-      const isPast = !!info.isPast;
-      const tm = this.cellTime(date, slot);
-      const expired = isSlotExpired(info.date, tm.end);
-      const grid = this.data.grid.map((row, i) => (
-        i === sIdx ? row.map((c, j) => (j === dIdx ? toCell(slotState, isPast, expired, tm) : c)) : row
-      ));
-      this.setData({ grid });
-    },
-
-    // 只改这一格的时间，其他状态（开放/预约/妆造）原样保留。
-    // 改完时间后 past / expired 可能变化（结束时刻变了），所以整格重算。
-    patchCellTime(date, slot, tm) {
-      const sIdx = SLOT_DEFS.findIndex(s => s.key === slot);
-      const dIdx = this.data.weekDates.findIndex(d => d.date === date);
-      if (sIdx < 0 || dIdx < 0) return;
-      const info = this.data.weekDates[dIdx];
-      const cur = this.data.grid[sIdx][dIdx] || {};
-      const expired = isSlotExpired(info.date, tm.end);
-      const cell = toCell(
-        { open: cur.open, booked: cur.booked, done: cur.done, styles: cur.styles },
-        !!info.isPast,
-        expired,
-        tm,
-      );
-      const grid = this.data.grid.map((row, i) => (
-        i === sIdx ? row.map((c, j) => (j === dIdx ? cell : c)) : row
-      ));
-      this.setData({ grid });
-    },
-
-    // 按日期 + 时段 key 取出网格中的状态
+    // 按日期 + 时间范围 id 取出网格中的状态
     findCell(date, slot) {
-      const sIdx = SLOT_DEFS.findIndex(s => s.key === slot);
-      const dIdx = this.data.weekDates.findIndex(d => d.date === date);
-      if (sIdx < 0 || dIdx < 0) return null;
-      return this.data.grid[sIdx][dIdx] || null;
+      const dates = this.data.weekDates;
+      const dIdx = dates.findIndex(d => d.date === date);
+      if (dIdx < 0) return null;
+      for (let p = 0; p < this.data.grid.length; p++) {
+        const list = this.data.grid[p][dIdx] || [];
+        const hit = list.find(c => c.id === slot);
+        if (hit) return hit;
+      }
+      return null;
     },
 
     // ============ 操作说明（可折叠）============
@@ -280,34 +246,30 @@ Component({
     // ============ 妆造编辑 ============
     // 点击格子：未开放 → 填写妆造并开放；已开放 → 编辑已开放时段的妆造
     onSlotToggle(e) {
-      const { date, slot, past, expired } = e.currentTarget.dataset;
+      const { date, slot, part, past, expired } = e.currentTarget.dataset;
       if (past) {
         // 已过去的日期 vs 就是今天但这个时段已经过了——两种都说得通，给不同的提示
         const title = expired ? '该时段今天已经过了' : '已过去的日期无需开放';
         return wx.showToast({ title, icon: 'none' });
       }
-      const slotDef = SLOT_DEFS.find(s => s.key === slot);
       const cell = this.findCell(date, slot);
       // 已完成的时段默认不可点击：妆造与状态都已归档，不再允许任何修改
       if (cell && cell.done) return;
       const open = !!(cell && cell.open);
+      const partName = { morning: '上午', afternoon: '下午', evening: '晚上' }[part] || '';
 
       this.setData({
         showStyleModal: true,
         modalDate: date,
         modalSlot: slot,
-        // 弹窗标题带上这一格的**有效时间段**，改过的那天一眼能看出来
-        modalSlotName: `${date} ${slotDef ? slotDef.name : slot} ${cell ? cell.time : ''}`.trim(),
+        modalPart: part,
+        // 弹窗标题带上这一格的时间（哪一段、多长），一眼能看出来
+        modalSlotName: `${date} ${partName} ${cell ? cell.time : ''}`.trim(),
+        modalTimeRange: (cell && cell.time) || '',
         modalIsOpen: open,
         modalBooked: !!(cell && cell.booked),
         modalDone: !!(cell && cell.done),
         modalStyles: (cell && cell.styles ? cell.styles : []).map(s => ({ name: s.name, price: String(s.price) })),
-        // 时间编辑区默认收起，不干扰她开妆造
-        showTimeEdit: false,
-        modalTimeRange: (cell && cell.time) || '',
-        timeStart: (cell && cell.tStart) || '',
-        timeEnd: (cell && cell.tEnd) || '',
-        timeCustom: !!(cell && cell.custom),
       });
       // 这里刻意不调任何云函数：打开弹窗只是一次本地渲染，
       // 顾客资料等她真的点「详细信息」再查（云函数调用次数是稀缺的）
@@ -359,7 +321,7 @@ Component({
     },
 
     closeStyleModal() {
-      this.setData({ showStyleModal: false, showUserProfile: false, showTimeEdit: false, userStyleRefUrls: [] });
+      this.setData({ showStyleModal: false, showUserProfile: false, userStyleRefUrls: [] });
     },
 
     noop() {},
@@ -440,6 +402,26 @@ Component({
       this.setData({ [`modalStyles[${e.currentTarget.dataset.idx}].price`]: e.detail.value });
     },
 
+    // 就地更新一个时间范围的状态。
+    // adminSetTimeSlot 会在响应里回传它刚写进去的那个时间范围状态，
+    // 所以「保存妆造」「关闭时段」不必再把整周时段表重拉一遍——
+    // 把回传的状态塞回本地缓存再重算网格即可。
+    patchWindow(date, slot, slotState) {
+      const doc = this._tsMap[date];
+      if (!doc) {
+        this.loadSlots();
+        return;
+      }
+      doc.windows = doc.windows || {};
+      doc.windows[slot] = {
+        open: !!slotState.open,
+        booked: !!slotState.booked,
+        done: !!slotState.done,
+        styles: Array.isArray(slotState.styles) ? slotState.styles : [],
+      };
+      this.buildGrid();
+    },
+
     // 校验并提交：保存妆造并开放该时段（已开放的时段则只更新妆造）
     async saveStyles() {
       const { modalDate, modalSlot, modalStyles, modalIsOpen, modalBooked, saving } = this.data;
@@ -480,8 +462,6 @@ Component({
           // 云函数会把刚写进去的那个时段原样回传（slotState）。有它就说明部署的
           // 是新版函数、确实认得 styles 字段；没有它就是还在跑旧版——旧版会静默
           // 丢掉 styles，顾客看到的时段是个没有妆造的空壳。
-          // 这个判断比原来的「保存完再整周重拉一遍比对长度」更强：旧版函数无论如何
-          // 都不会回传 slotState，而且省掉了那一次云函数调用。
           const st = res.result.slotState;
           if (!st) {
             wx.showModal({
@@ -492,7 +472,7 @@ Component({
             });
             return;
           }
-          this.patchCell(modalDate, modalSlot, st);
+          this.patchWindow(modalDate, modalSlot, st);
           wx.showToast({ title: modalIsOpen ? '妆造已更新' : '已开放预约', icon: 'success' });
           this.setData({ showStyleModal: false });
         } else if (res.result && res.result.code === 'UNAUTHORIZED') {
@@ -526,9 +506,9 @@ Component({
         if (res.result && res.result.success) {
           wx.showToast({ title: res.result.message, icon: 'success' });
           this.setData({ showStyleModal: false });
-          // 与 saveStyles 同理：关一个格子不必重拉整周
+          // 与 saveStyles 同理：关一格不必重拉整周
           if (res.result.slotState) {
-            this.patchCell(modalDate, modalSlot, res.result.slotState);
+            this.patchWindow(modalDate, modalSlot, res.result.slotState);
           } else {
             this.loadSlots();
           }
@@ -536,133 +516,6 @@ Component({
           this.handleAuthFail();
         } else {
           wx.showToast({ title: (res.result && res.result.message) || '操作失败', icon: 'none' });
-        }
-      } catch (e) {
-        console.error(e);
-        wx.showToast({ title: '操作失败', icon: 'none' });
-      } finally {
-        this.setData({ saving: false });
-      }
-    },
-
-    // ============ 改这一天的时段时间 ============
-    // 「改这天」：就地展开两个时间选择器（不做第二层弹窗，避免 z-index 打架）。
-    // 改的是**这一天**的时间，不影响别的日期；全局默认在「时间管理」页改。
-    toggleTimeEdit() {
-      if (this.data.showTimeEdit) {
-        this.setData({ showTimeEdit: false });
-        return;
-      }
-      const { modalDate, modalSlot } = this.data;
-      const cell = this.findCell(modalDate, modalSlot);
-      this.setData({
-        showTimeEdit: true,
-        timeStart: (cell && cell.tStart) || '',
-        timeEnd: (cell && cell.tEnd) || '',
-      });
-    },
-
-    onTimeStartChange(e) {
-      this.setData({ timeStart: normHM(e.detail.value) });
-    },
-
-    onTimeEndChange(e) {
-      this.setData({ timeEnd: normHM(e.detail.value) });
-    },
-
-    // 保存这一天的时段时间
-    async saveCellTime() {
-      const { modalDate, modalSlot, timeStart, timeEnd, saving } = this.data;
-      if (saving) return;
-      if (!timeStart || !timeEnd) {
-        return wx.showToast({ title: '请选择完整的起止时间', icon: 'none' });
-      }
-      this.setData({ saving: true });
-      try {
-        const res = await wx.cloud.callFunction({
-          name: 'adminSlotTimes',
-          data: {
-            action: 'setDate',
-            date: modalDate,
-            slot: modalSlot,
-            time: { start: timeStart, end: timeEnd },
-            token: wx.getStorageSync(TOKEN_KEY),
-          },
-        });
-        const r = res.result;
-        if (r && r.success) {
-          // 服务端回传整份配置，客户端更新本地副本后只重算这一格
-          this._times = normalizeSlotTimes(r.slotTimes);
-          const tm = this.cellTime(modalDate, modalSlot);
-          this.patchCellTime(modalDate, modalSlot, tm);
-          this.setData({
-            modalTimeRange: tm.range,
-            timeStart: tm.start,
-            timeEnd: tm.end,
-            timeCustom: tm.custom,
-            showTimeEdit: false,
-            // 行标题上的时间是全局值，这里不变；但整行标题要跟着新配置重建
-            slots: buildSlotRows(this._times),
-          });
-          // toast 只有一行，超过十几个字会被截断，同步条数带上就够
-          wx.showToast({
-            title: r.synced ? `已保存，${r.synced}个预约已同步` : '已保存这一天的时间',
-            icon: 'none',
-          });
-        } else if (r && r.code === 'UNAUTHORIZED') {
-          this.handleAuthFail();
-        } else {
-          wx.showModal({
-            title: '保存失败',
-            content: (r && r.message) || '操作失败',
-            showCancel: false,
-          });
-        }
-      } catch (e) {
-        console.error(e);
-        wx.showToast({ title: '操作失败', icon: 'none' });
-      } finally {
-        this.setData({ saving: false });
-      }
-    },
-
-    // 恢复默认：删掉这一天的单日覆盖，回到全局时间
-    async clearCellTime() {
-      const { modalDate, modalSlot, saving } = this.data;
-      if (saving) return;
-      this.setData({ saving: true });
-      try {
-        const res = await wx.cloud.callFunction({
-          name: 'adminSlotTimes',
-          data: {
-            action: 'clearDate',
-            date: modalDate,
-            slot: modalSlot,
-            token: wx.getStorageSync(TOKEN_KEY),
-          },
-        });
-        const r = res.result;
-        if (r && r.success) {
-          this._times = normalizeSlotTimes(r.slotTimes);
-          const tm = this.cellTime(modalDate, modalSlot);
-          this.patchCellTime(modalDate, modalSlot, tm);
-          this.setData({
-            modalTimeRange: tm.range,
-            timeStart: tm.start,
-            timeEnd: tm.end,
-            timeCustom: tm.custom,
-            showTimeEdit: false,
-            slots: buildSlotRows(this._times),
-          });
-          wx.showToast({ title: '已恢复默认时间', icon: 'none' });
-        } else if (r && r.code === 'UNAUTHORIZED') {
-          this.handleAuthFail();
-        } else {
-          wx.showModal({
-            title: '操作失败',
-            content: (r && r.message) || '操作失败',
-            showCancel: false,
-          });
         }
       } catch (e) {
         console.error(e);

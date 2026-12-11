@@ -135,32 +135,61 @@
   display: inline-block;
 }
 
+/* 时段格。一个时段框里可能有多个时间范围，竖着排。
+   整体高度拉到原来的两倍（原一行约 107rpx → 200rpx），一个框里塞得下两个
+   时间范围按钮。
+   按钮高度由内联的 flex-grow（按时间范围时长）分摊：
+   只开一段 → 占满整个框；开两段 → 各占一半。
+   ⚠️ 按钮的 min-height 必须 ≥ 三行文字的实际高度（约 72rpx），否则
+   flex-basis:0 会把它压扁，文字溢出到按钮外面，看着就挤成一团。 */
 .slot-cell {
   display: flex;
+  flex-direction: column;
   align-items: stretch;
+  justify-content: flex-start;
+  gap: 4rpx;
   padding: 4rpx;
+  min-height: 200rpx;
 }
+/* 三段的高度不一样：晚上通常不接妆 → 高度减半，上午/下午各加一半
+   （基准 200rpx → 上午/下午 300rpx、晚上 100rpx）。
+   格子里多个时间范围的按钮再按各自时长分摊这份额外高度。 */
+.part-morning .slot-cell,
+.part-afternoon .slot-cell {
+  min-height: 300rpx;
+}
+.part-evening .slot-cell {
+  min-height: 100rpx;
+}
+
 .slot-btn {
   width: 100%;
   border-radius: 16rpx;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  font-size: 22rpx;
+  font-size: 20rpx;
   font-weight: 500;
-  min-height: 60rpx;
+  min-height: 76rpx;
+  padding: 4rpx 0;
+  box-sizing: border-box;
 }
-/* 这一天的时间被单独改过：时间竖排两行显示在状态文字上方 */
-.slot-btn.has-time {
-  flex-direction: column;
-  padding: 6rpx 0;
-}
+/* 时间范围：起止各一行（格子窄，横排不下 '13:00-15:00'） */
 .cell-time {
   font-size: 20rpx;
-  line-height: 1.2;
+  line-height: 1.15;
   font-weight: 600;
+  opacity: 0.9;
+}
+/* 状态（可约/已占/我的） */
+.cell-status {
+  font-size: 16rpx;
+  line-height: 1.15;
+  margin-top: 1rpx;
   opacity: 0.85;
 }
+
 .slot-btn.available {
   background: linear-gradient(135deg, #FFE8EE 0%, #FFD4DE 100%);
   color: #C95B7C;
@@ -176,20 +205,6 @@
   color: #FFF;
   border: 2rpx solid #C95B7C;
 }
-.slot-btn.past,
-.slot-btn.expired {
-  background: #FAFAFA;
-  color: #CCC;
-  border: 2rpx dashed #E8E8E8;
-  font-size: 20rpx;
-}
-.slot-btn.locked {
-  background: #F8F8F8;
-  color: #AAA;
-  border: 2rpx dashed #DDD;
-  font-size: 20rpx;
-}
-
 /* 我的预约 */
 .my-bookings {
   background: #FFFFFF;

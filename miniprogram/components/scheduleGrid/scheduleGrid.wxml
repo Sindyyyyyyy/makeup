@@ -19,38 +19,42 @@
       </view>
     </view>
 
-    <!-- 时段行 -->
-    <view wx:for="{{slots}}" wx:for-item="slot" wx:key="key" class="row slot-row">
+    <!-- 时段行。part-{{slot.key}} 用来给三段分别设高度（晚上不接妆 → 矮一半） -->
+    <view wx:for="{{slots}}" wx:for-item="slot" wx:key="key" class="row slot-row part-{{slot.key}}">
       <view class="cell time-label">
         <view class="slot-name">{{slot.name}}</view>
         <view class="slot-time">{{slot.time}}</view>
       </view>
       <view wx:for="{{weekDates}}" wx:for-item="date" wx:key="date" class="cell slot-cell">
-        <view wx:if="{{grid[slot._idx][date._idx]}}"
-              class="slot-btn {{grid[slot._idx][date._idx].open ? (grid[slot._idx][date._idx].booked ? (grid[slot._idx][date._idx].done ? 'done' : 'booked') : 'open') : 'closed'}} {{grid[slot._idx][date._idx].past ? 'past' : ''}}"
+        <!-- 一个时段框里可能有多个时间范围，竖着排。按钮高度按时间范围时长分摊：
+             只开一段占满整个框，开两段就各占一半 -->
+        <view wx:for="{{grid[slot._idx][date._idx]}}" wx:for-item="w" wx:key="id"
+              class="slot-btn {{w.past ? 'past' : (w.open ? (w.booked ? (w.done ? 'done' : 'booked') : 'open') : 'closed')}}"
+              style="flex: {{w.span}} 1 0px;"
               bindtap="onSlotToggle"
               data-date="{{date.date}}"
-              data-slot="{{slot.key}}"
-              data-past="{{grid[slot._idx][date._idx].past}}"
-              data-expired="{{grid[slot._idx][date._idx].expired}}">
-          <!-- 这一天的这个时段被单独改过时间：角标提示，具体时间看弹窗 -->
-          <text wx:if="{{grid[slot._idx][date._idx].custom}}" class="time-flag">⏱</text>
+              data-slot="{{w.id}}"
+              data-part="{{w.part}}"
+              data-past="{{w.past}}"
+              data-expired="{{w.expired}}">
+          <!-- 这一天的这一段被单独改过时间：角标提示，具体时间看弹窗 -->
+          <text wx:if="{{w.custom}}" class="time-flag">⏱</text>
           <!-- 已过去的日期（除已完成外）一律显示「时段已过」并置灰 -->
-          <block wx:if="{{grid[slot._idx][date._idx].past}}">
+          <block wx:if="{{w.past}}">
             <text>🚫 时段已过</text>
           </block>
           <block wx:else>
-            <block wx:if="{{grid[slot._idx][date._idx].open}}">
-              <text>{{grid[slot._idx][date._idx].booked ? (grid[slot._idx][date._idx].done ? '已完成' : '已预约') : '开放中'}}</text>
-              <text wx:if="{{grid[slot._idx][date._idx].styles.length > 0}}" class="style-count">
-                {{grid[slot._idx][date._idx].styles.length}}个妆造
-              </text>
-            </block>
-            <text wx:else>点击开放</text>
+            <text class="cell-time">{{w.tStart}}</text>
+            <text class="cell-time">{{w.tEnd}}</text>
+            <view class="cell-foot">
+              <text class="cell-status">{{w.booked ? (w.done ? '已完成' : '已预约') : (w.open ? '开放中' : '点击开放')}}</text>
+              <text wx:if="{{w.open && w.styles.length > 0}}" class="style-count">{{w.styles.length}}妆造</text>
+            </view>
           </block>
         </view>
       </view>
     </view>
+
 
     <view wx:if="{{loading}}" class="loading-tip">加载中…</view>
   </view>
@@ -82,28 +86,13 @@
       🔒 该时段已有预约，妆造与价格已锁定，不可修改
     </view>
 
-    <!-- 这一天的时段时间（单日覆盖）。全局默认在「时间管理」页改，这里只改这一天。 -->
+    <!-- 时间只读展示：起止时间统一在「时间管理」页改（那里能按天拆分） -->
     <view class="time-row">
       <text class="time-row-label">时间</text>
       <text class="time-row-value">{{modalTimeRange}}</text>
-      <text wx:if="{{timeCustom}}" class="time-row-flag">已单独调整</text>
-      <view class="time-row-btn" bindtap="toggleTimeEdit">{{showTimeEdit ? '收起' : '改这天'}}</view>
+      <text class="time-row-flag">改时间请到「时间管理」</text>
     </view>
-    <view wx:if="{{showTimeEdit}}" class="time-edit">
-      <view class="time-edit-pickers">
-        <picker mode="time" value="{{timeStart}}" bindchange="onTimeStartChange">
-          <view class="time-picker">开始 {{timeStart}}</view>
-        </picker>
-        <picker mode="time" value="{{timeEnd}}" bindchange="onTimeEndChange">
-          <view class="time-picker">结束 {{timeEnd}}</view>
-        </picker>
-      </view>
-      <view class="time-edit-actions">
-        <view class="time-save" bindtap="saveCellTime">保存时间</view>
-        <view wx:if="{{timeCustom}}" class="time-clear" bindtap="clearCellTime">恢复默认</view>
-      </view>
-      <view class="time-edit-hint">改完当天生效，不影响别的日期；未完成的预约会同步到新时间。</view>
-    </view>
+
 
     <view wx:if="{{!modalBooked}}" class="quick-wrap">
       <text class="quick-title">从妆造库选择（妆容管理可维护）</text>

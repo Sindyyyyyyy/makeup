@@ -25,7 +25,7 @@
         <text class="entry-icon">🌷</text>
         <view class="entry-text">
           <view class="entry-title">时间管理</view>
-          <view class="entry-sub">设置上/下午/晚上时间</view>
+          <view class="entry-sub">自定义开放时间段</view>
         </view>
         <text class="entry-arrow">›</text>
       </view>
