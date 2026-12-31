@@ -201,3 +201,179 @@
   padding: 16rpx;
   letter-spacing: 4rpx;
 }
+
+/* ============ 优惠券弹窗（顾客端）============ */
+.coupon-mask {
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+}
+.coupon-panel {
+  background: #FFFFFF;
+  width: 90%;
+  max-width: 700rpx;
+  max-height: 86vh;
+  border-radius: 28rpx;
+  padding: 32rpx 28rpx;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+.coupon-title {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #C95B7C;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+/* 券码输入 + 兑换按钮 */
+.coupon-redeem {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  margin-top: 24rpx;
+}
+.coupon-input {
+  flex: 1;
+  min-width: 0;
+  background: #FFF5F7;
+  border: 2rpx solid #FFE0E8;
+  border-radius: 20rpx;
+  padding: 16rpx 20rpx;
+  font-size: 28rpx;
+  color: #4A4A4A;
+  height: auto;
+}
+.coupon-redeem-btn {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0 28rpx;
+  height: 72rpx;
+  line-height: 72rpx;
+  font-size: 26rpx;
+  background: linear-gradient(135deg, #C95B7C 0%, #E895A8 100%);
+  color: #FFFFFF !important;
+  border-radius: 32rpx;
+  border: none;
+}
+.coupon-redeem-btn::after {
+  border: none;
+}
+.coupon-redeem-btn[disabled] {
+  opacity: 0.6;
+}
+
+/* 排序切换 */
+.coupon-sorts {
+  display: flex;
+  gap: 16rpx;
+  margin: 20rpx 0 8rpx;
+}
+.coupon-sort {
+  font-size: 24rpx;
+  color: #999;
+  background: #F8F8F8;
+  border-radius: 999rpx;
+  padding: 10rpx 24rpx;
+}
+.coupon-sort.on {
+  background: linear-gradient(135deg, #FFE0E8 0%, #FFD4DE 100%);
+  color: #C95B7C;
+  font-weight: 500;
+}
+/* 第三颗「已过期」靠右对齐到最右边 */
+.coupon-sort.right {
+  margin-left: auto;
+}
+
+/* 券列表 */
+.coupon-scroll {
+  flex: 1;
+  min-height: 0;
+  max-height: 56vh;
+  margin: 12rpx 0;
+}
+.coupon-empty {
+  text-align: center;
+  color: #B0A0A0;
+  font-size: 26rpx;
+  padding: 60rpx 0;
+  line-height: 1.6;
+}
+.coupon-item {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  background: #FFF8FA;
+  border: 2rpx solid #FFE0E8;
+  border-radius: 20rpx;
+  padding: 20rpx;
+  margin-bottom: 16rpx;
+}
+/* 已过期的券：整行变暗色（整体压暗 + 面额从粉改成灰） */
+.coupon-item.is-expired {
+  opacity: 0.55;
+}
+.coupon-item.is-expired .coupon-amount {
+  color: #8A7A80;
+}
+.coupon-item.is-expired .coupon-code {
+  color: #6B6B6B;
+}
+.coupon-amount {
+  flex-shrink: 0;
+  min-width: 140rpx;
+  font-size: 36rpx;
+  font-weight: 700;
+  color: #C95B7C;
+}
+.coupon-body {
+  flex: 1;
+  min-width: 0;
+}
+.coupon-code {
+  font-size: 28rpx;
+  color: #4A4A4A;
+  letter-spacing: 2rpx;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.coupon-expire {
+  font-size: 22rpx;
+  color: #B89C8A;
+  margin-top: 8rpx;
+}
+.coupon-tag {
+  flex-shrink: 0;
+  font-size: 22rpx;
+  padding: 6rpx 18rpx;
+  border-radius: 999rpx;
+  background: #FFF0F4;
+  color: #C95B7C;
+}
+.coupon-tag.is-expired {
+  background: #F5F5F5;
+  color: #999;
+}
+
+.coupon-close {
+  margin: 0;
+  padding: 0;
+  height: 72rpx;
+  line-height: 72rpx;
+  font-size: 28rpx;
+  background: #F5F5F5;
+  color: #999 !important;
+  border-radius: 32rpx;
+  border: none;
+  flex-shrink: 0;
+}
+.coupon-close::after {
+  border: none;
+}

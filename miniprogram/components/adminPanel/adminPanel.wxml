@@ -144,6 +144,12 @@
       <text class="form-label">预约</text>
       <view class="form-static">{{reviewBookingLabel}}</view>
     </view>
+    <!-- 顾客打的星级（只读）。老评价 / 顾客没打分 → reviewRating 是 0，整行不显示。 -->
+    <view wx:if="{{reviewRating}}" class="review-rating">
+      <text wx:for="{{starScores}}" wx:key="*this"
+            class="admin-star {{reviewRating >= item ? 'admin-star-on' : ''}}">★</text>
+      <text class="review-rating-num">{{reviewRating}} 星</text>
+    </view>
     <view class="review-content">{{reviewContent}}</view>
     <view wx:if="{{reviewTime}}" class="review-time">评价时间：{{reviewTime}}</view>
     <view class="modal-buttons">

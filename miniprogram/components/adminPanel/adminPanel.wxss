@@ -374,6 +374,26 @@
   border-radius: 12rpx;
   word-break: break-all;
 }
+/* 顾客给的星级（只读展示，后台不参与翻译，文案直接写中文） */
+.review-rating {
+  display: flex;
+  align-items: center;
+  gap: 6rpx;
+  margin-bottom: 16rpx;
+}
+.admin-star {
+  font-size: 40rpx;
+  line-height: 1.2;
+  color: #E0E0E0;
+}
+.admin-star-on {
+  color: #F5B301;
+}
+.review-rating-num {
+  font-size: 24rpx;
+  color: #999;
+  margin-left: 8rpx;
+}
 .review-time {
   font-size: 22rpx;
   color: #BBB;

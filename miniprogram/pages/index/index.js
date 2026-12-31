@@ -81,6 +81,10 @@ slots: buildPartRows(null),
     reviewContent: '',
     reviewExists: false,
     reviewSubmitting: false,
+    // 五星评价：0 = 还没打分，1~5 = 几星。starScores 是渲染用的 5 个刻度（1~5）。
+    // 老评价没有 rating 字段 → 打开弹窗时 rating 是 0，五颗星都是灰的。
+    reviewRating: 0,
+    starScores: [1, 2, 3, 4, 5],
   },
 
   onLoad() {
@@ -793,6 +797,8 @@ slots: buildPartRows(null),
     // 双保险：按钮只给已完成的单，但服务端还会再校验一次
     if (!booking || booking.status !== 'completed') return;
     const content = (booking.review && booking.review.content) || '';
+    // 星级：老评价没有 rating 字段 → 0（不预选任何一颗星，让顾客自己点）
+    const rating = Number((booking.review && booking.review.rating)) || 0;
     this.setData({
       showReview: true,
       reviewBookingId: booking._id,
@@ -800,6 +806,7 @@ slots: buildPartRows(null),
       reviewContent: content,
       // 评价过 → 弹窗是「查看/修改」，按钮文案跟着变
       reviewExists: !!content,
+      reviewRating: rating,
     });
   },
 
@@ -809,6 +816,17 @@ slots: buildPartRows(null),
       reviewBookingId: '',
       reviewContent: '',
       reviewExists: false,
+      reviewRating: 0,
+    });
+  },
+
+  // 点星星：点第 N 颗 = N 星；再点同一颗 = 取消（回到 0）。
+  // 不用 radio：五个星星各是一个 tap 目标，小一点更好点，也不用管 radio 组的默认值。
+  onReviewStar(e) {
+    const score = Number(e && e.currentTarget && e.currentTarget.dataset.score) || 0;
+    if (!score) return;
+    this.setData({
+      reviewRating: score === this.data.reviewRating ? 0 : score,
     });
   },
 
@@ -826,12 +844,14 @@ slots: buildPartRows(null),
     if (!bookingId) return;
     // 先存下来：下面的 setData 会清掉 reviewExists
     const isUpdate = this.data.reviewExists;
+    // 星级：0 = 没打分（不写这个字段），1~5 = 几星
+    const rating = this.data.reviewRating || 0;
 
     this.setData({ reviewSubmitting: true });
     try {
       const res = await wx.cloud.callFunction({
         name: 'submitReview',
-        data: { bookingId, content, lang: this.data.lang },
+        data: { bookingId, content, rating, lang: this.data.lang },
       });
       if (res.result && res.result.success) {
         // 就地打补丁：不重拉整张预约列表（省一次 listWeekSchedule）
@@ -839,8 +859,9 @@ slots: buildPartRows(null),
           showReview: false,
           reviewContent: '',
           reviewExists: false,
+          reviewRating: 0,
           myBookings: this.data.myBookings.map((b) => (
-            b._id === bookingId ? { ...b, review: { content }, hasReview: true } : b
+            b._id === bookingId ? { ...b, review: { content, rating }, hasReview: true } : b
           )),
         });
         wx.showToast({

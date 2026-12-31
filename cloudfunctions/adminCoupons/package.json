@@ -1,0 +1,13 @@
+{
+  "name": "adminCoupons",
+  "version": "1.0.0",
+  "description": "化妆师优惠券管理（生成券码与面额、券列表、删除）",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3",
+    "sax": "1.8.1"
+  },
+  "overrides": {
+    "sax": "1.8.1"
+  }
+}

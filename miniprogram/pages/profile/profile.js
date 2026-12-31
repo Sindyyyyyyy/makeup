@@ -1,11 +1,39 @@
 // pages/profile/profile.js - 个人中心（微信头像昵称 + 个人信息表 + 双端切换入口 + 语言切换）
 const { emptyForm, toForm, missingFields, fetchedAt, markFetched, clearFetched } = require('../../utils/profileInfo');
 const { currentMode, setMode, syncTabBarItems } = require('../../utils/role.js');
-const { getLang, setLang, getDict, t } = require('../../utils/i18n.js');
+const { getLang, setLang, getDict, t, tIn } = require('../../utils/i18n.js');
 const cosmeticsCache = require('../../utils/cosmeticsCache.js');
+const expiry = require('../../utils/expiry.js');
 
 const CACHE_KEY = 'user_profile';
 const INFO_CACHE_KEY = 'user_info';
+// 优惠券张数的缓存键。只是个角标数字，**不为它发云函数调用**，
+// 数字在打开优惠券弹窗、兑换成功时更新（和化妆品到期角标一个路子）。
+const COUPON_COUNT_KEY = 'coupon_count';
+
+// 优惠券排序（三档；过期券在 applyCouponView 里已经被分到「已过期」那一桶，
+// 所以这里不用再管「过期的沉底」）：
+//   按金额：面额大的在前；同面额按到期日近的在前
+//   按到期时间：快到期的前面；长期有效（无到期日）排最后
+//   已过期：最近过期的排前面（刚失效的更需要被看见）
+function cmpCoupons(a, b, sort) {
+  const ea = a.expireDate || '9999-12-31';   // 无到期日 = 排最后
+  const eb = b.expireDate || '9999-12-31';
+  if (sort === 'expired') {
+    // 这一桶里全是过期的：到期日**新的**在前 —— 也就是最近刚过期的排最前
+    if (ea !== eb) return ea < eb ? 1 : -1;
+    if (a.amount !== b.amount) return b.amount - a.amount;
+    return String(a._id).localeCompare(String(b._id));
+  }
+  if (sort === 'expire') {
+    if (ea !== eb) return ea < eb ? -1 : 1;
+    if (a.amount !== b.amount) return b.amount - a.amount;
+    return String(a._id).localeCompare(String(b._id));
+  }
+  if (a.amount !== b.amount) return b.amount - a.amount;
+  if (ea !== eb) return ea < eb ? -1 : 1;
+  return String(a._id).localeCompare(String(b._id));
+}
 
 // 与首页共用同一个节流窗口（见 utils/profileInfo.js 的 FETCHED_AT_KEY）。
 // 顾客在首页点格子会拉一次资料，紧接着切到个人中心——原来两个 tab 各拉一次，
@@ -50,6 +78,16 @@ Page({
     // 化妆品管理的到期角标（仅化妆师可见）。见 refreshCosmeticBadge
     cosmeticState: '去管理',
     cosmeticStateColor: '',
+    // ============ 优惠券弹窗（仅顾客视图可见）============
+    couponOpen: false,
+    couponCode: '',      // 输入框里的券码
+    couponLoading: false,
+    redeeming: false,
+    couponRaw: [],       // 原始列表（云端返回的形状）
+    coupons: [],         // 装饰 + 排序后的列表，模板只认这个
+    couponSort: 'amount',// 'amount' 按金额 | 'expire' 按到期时间 | 'expired' 已过期
+    couponCount: 0,      // 角标数字（读 storage 缓存）
+    couponCountText: '',
     // 界面语言。'zh' | 'en'，以及整份文案字典 L（模板里写 {{L.profile.xxx}}）
     lang: '',
     L: {},
@@ -87,6 +125,7 @@ Page({
     this.applyLang();
     this.syncChrome();
     this.refreshCosmeticBadge();
+    this.refreshCouponBadge();
   },
 
   onUnload() {
@@ -146,6 +185,145 @@ Page({
   // 注意事项管理：顾客预约成功后弹出的那些图在这里上传 / 替换。
   openNotices() {
     wx.navigateTo({ url: '/pages/adminNotices/adminNotices' });
+  },
+
+  // 优惠券管理（化妆师后台）：填面额 → 生成 10 位券码。
+  openCouponAdmin() {
+    wx.navigateTo({ url: '/pages/adminCoupons/adminCoupons' });
+  },
+
+  // ============ 优惠券弹窗（顾客端）============
+  // 弹层里的点击要挡住，别让「点空白关弹窗」把里面的一切都吃掉
+  noop() {},
+
+  // 优惠券张数角标。**只读 storage 缓存，绝不为这个数字发云函数调用**——
+  // 它只是个「我手上有几张券」的提示。数字在打开弹窗、兑换成功时更新。
+  refreshCouponBadge() {
+    const n = Number(wx.getStorageSync(COUPON_COUNT_KEY)) || 0;
+    this.setData({
+      couponCount: n,
+      couponCountText: n > 0 ? tIn(this.data.lang, 'coupon.count', { n }) : '',
+    });
+  },
+
+  openCoupons() {
+    this.setData({ couponOpen: true, couponCode: '', couponLoading: true });
+    this.loadCoupons();
+  },
+
+  closeCoupons() {
+    this.setData({ couponOpen: false, couponCode: '' });
+  },
+
+  // 我的券。**不缓存**——券刚兑换、刚过期都要立刻看到，
+  // 缓存里的旧数组只会让顾客对着过期的券做决定（注意事项图列表同理）。
+  async loadCoupons() {
+    try {
+      const res = await wx.cloud.callFunction({
+        name: 'coupons',
+        data: { action: 'list', lang: this.data.lang },
+      });
+      const r = res.result;
+      if (!r || !r.success) {
+        wx.showToast({ title: (r && r.message) || tIn(this.data.lang, 'coupon.loadFailed'), icon: 'none' });
+        return;
+      }
+      const raw = r.coupons || [];
+      wx.setStorageSync(COUPON_COUNT_KEY, raw.length);
+      this.setData({ couponRaw: raw }, () => this.applyCouponView());
+      this.refreshCouponBadge();
+    } catch (err) {
+      console.error('获取优惠券失败', err);
+      wx.showToast({ title: tIn(this.data.lang, 'coupon.loadFailed'), icon: 'none' });
+    } finally {
+      this.setData({ couponLoading: false });
+    }
+  },
+
+  // 排序 + 装饰。**纯本地计算，点排序按钮一次云调用都不发**。
+  applyCouponView() {
+    const lang = this.data.lang;
+    const today = expiry.todayStr();
+    const sort = this.data.couponSort;
+    const decorated = this.data.couponRaw.map(c => ({
+      ...c,
+      amount: Number(c.amount) || 0,
+      expireDate: c.expireDate || '',
+      expired: !!(c.expireDate && c.expireDate < today),
+    }));
+    // **过期券自动归到「已过期」那一档**，不混在「按金额」「按到期时间」里。
+    // 那一档里的券整行变暗色（见 .coupon-item.is-expired）。
+    const onlyExpired = sort === 'expired';
+    const hit = decorated.filter(c => (onlyExpired ? c.expired : !c.expired));
+    const sorted = hit.sort((a, b) => cmpCoupons(a, b, sort));
+    const coupons = sorted.map(c => {
+      const left = expiry.daysLeft(c.expireDate, today);
+      let expiryText;
+      if (!c.expireDate) {
+        expiryText = tIn(lang, 'coupon.noExpiry');
+      } else if (c.expired) {
+        expiryText = `${c.expireDate} · ${tIn(lang, 'coupon.expiredTag')}`;
+      } else {
+        expiryText = `${tIn(lang, 'coupon.expiresAt', { date: c.expireDate })} · ${tIn(lang, 'coupon.daysLeft', { n: left })}`;
+      }
+      return {
+        _id: c._id,
+        code: c.code,
+        amount: c.amount,
+        expireDate: c.expireDate,
+        expired: c.expired,
+        expiryText,
+        statusText: c.expired ? tIn(lang, 'coupon.expiredTag') : tIn(lang, 'coupon.valid'),
+      };
+    });
+    this.setData({ coupons });
+  },
+
+  onCouponSort(e) {
+    const v = e.currentTarget.dataset.v;
+    if (v !== 'amount' && v !== 'expire' && v !== 'expired') return;
+    this.setData({ couponSort: v }, () => this.applyCouponView());
+  },
+
+  onCouponCodeInput(e) {
+    this.setData({ couponCode: e.detail.value });
+  },
+
+  // 用券码兑换。成功后**就地插入本地列表**，省掉一次重新拉取
+  // （一次兑换从 2 次云调用降到 1 次）。
+  async redeemCoupon() {
+    if (this.data.redeeming) return;
+    const code = (this.data.couponCode || '').trim();
+    if (!code) {
+      wx.showToast({ title: tIn(this.data.lang, 'coupon.emptyCode'), icon: 'none' });
+      return;
+    }
+    this.setData({ redeeming: true });
+    try {
+      const res = await wx.cloud.callFunction({
+        name: 'coupons',
+        data: { action: 'redeem', code, lang: this.data.lang },
+      });
+      const r = res.result;
+      if (!r || !r.success) {
+        wx.showToast({ title: (r && r.message) || tIn(this.data.lang, 'coupon.redeemFailed'), icon: 'none' });
+        return;
+      }
+      const c = r.coupon;
+      if (c) {
+        const raw = this.data.couponRaw.filter(x => x._id !== c._id);
+        raw.push(c);
+        this.setData({ couponRaw: raw, couponCode: '' }, () => this.applyCouponView());
+        wx.setStorageSync(COUPON_COUNT_KEY, raw.length);
+        this.refreshCouponBadge();
+      }
+      wx.showToast({ title: r.message || tIn(this.data.lang, 'coupon.redeemSuccess'), icon: 'success' });
+    } catch (err) {
+      console.error('兑换优惠券失败', err);
+      wx.showToast({ title: tIn(this.data.lang, 'coupon.redeemFailed'), icon: 'none' });
+    } finally {
+      this.setData({ redeeming: false });
+    }
   },
 
   // ============ 资料 ============

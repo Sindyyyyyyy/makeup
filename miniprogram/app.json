@@ -6,7 +6,8 @@
     "pages/adminSlots/adminSlots",
     "pages/adminStyles/adminStyles",
     "pages/adminCosmetics/adminCosmetics",
-    "pages/adminNotices/adminNotices"
+    "pages/adminNotices/adminNotices",
+    "pages/adminCoupons/adminCoupons"
   ],
   "tabBar": {
     "color": "#999999",

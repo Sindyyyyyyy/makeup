@@ -20,6 +20,10 @@ const db = cloud.database();
 // 评价正文最长字数。客户端 textarea 的 maxlength 也是 200，两边一致（服务端是硬约束）。
 const MAX_REVIEW_LEN = 200;
 
+// 星级：1~5 的整数。顾客不点星星就是 0（不落库）—— 星级是可选的，
+// 老评价本来就没有这个字段，所以「没打分」必须是个合法的状态。
+const MAX_RATING = 5;
+
 // 兼容取 openid：优先官方 API cloud.getWXContext()，回退到 main 的 context 参数
 function currentOpenid(context) {
   let wxCtx = {};
@@ -136,6 +140,7 @@ const MSG = {
     notReviewable: '只有已完成的预约才能评价',
     emptyReview: '评价内容不能为空',
     tooLong: '评价最多 ' + MAX_REVIEW_LEN + ' 字',
+    badRating: '评分只能是 1-5 星',
     serverError: '保存失败，请重试',
   },
   en: {
@@ -146,6 +151,7 @@ const MSG = {
     notReviewable: 'Only completed bookings can be reviewed',
     emptyReview: 'The review cannot be empty',
     tooLong: 'A review can be at most ' + MAX_REVIEW_LEN + ' characters',
+    badRating: 'The rating must be between 1 and 5 stars',
     serverError: 'Save failed, please retry',
   },
 };
@@ -169,6 +175,20 @@ exports.main = async (event, context) => {
   }
   if (content.length > MAX_REVIEW_LEN) {
     return { success: false, message: msg.tooLong };
+  }
+
+  // 星级：可选。传了就必须是 1~5 的整数；不传 / 传 0 = 不打分（字段不落库）。
+  // ⚠️ 0 是**合法值**，不是错误 —— 顾客没点星星时客户端就会发 0，
+  // 要是把它当非法星级拒了，那些只想写字不想打分的评价就提交不了。
+  // 服务端这道校验是硬约束 —— 客户端只是界面上的五颗星，什么都能传上来。
+  const rawRating = event && event.rating;
+  let rating = 0;
+  if (rawRating !== undefined && rawRating !== null && rawRating !== '') {
+    const n = Number(rawRating);
+    if (n !== 0 && (!Number.isInteger(n) || n < 1 || n > MAX_RATING)) {
+      return { success: false, message: msg.badRating };
+    }
+    rating = n;
   }
 
   try {
@@ -196,6 +216,9 @@ exports.main = async (event, context) => {
       createTime: (prev && prev.createTime) || now,
       updateTime: now,
     };
+    // 选了星才写 rating：没选就整条 review 里没有这个字段，
+    // 后台读的时候 review.rating 是 undefined（跟老评价一致，不会误显示 0 星）。
+    if (rating > 0) review.rating = rating;
     await db.collection('bookings').doc(bookingId).update({
       data: {
         review,
@@ -234,9 +257,11 @@ exports.main = async (event, context) => {
       }
     }
 
-    // 只回传内容：客户端要做的只是把本地那一条补上 review.content，
+    // 回传内容和星级：客户端要做的只是把本地那一条补上 review.content / review.rating，
     // 时间戳它用不上（后台那边是从库里原样读的），回传反而多一份要序列化的 Date。
-    return { success: true, review: { content } };
+    // rating 也回传：客户端要把它补进本地那条 review，否则关掉弹窗再打开
+    // 星星又回到 0，看着像没保存上。
+    return { success: true, review: { content, rating } };
   } catch (err) {
     const text = [err && err.errMsg, err && err.message].filter(Boolean).join(' | ');
     // 文档不存在：不是错误

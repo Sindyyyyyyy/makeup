@@ -330,6 +330,25 @@
   margin-top: 8rpx;
 }
 
+/* 五星评价：5 颗星横排，选中的前 N 颗亮起来。
+   亮色用金色而不是页面的粉色 —— 星星是「打分」的符号，
+   跟粉色主色混在一起会糊成一片，分不清哪几颗是选中的。 */
+.star-row {
+  display: flex;
+  gap: 12rpx;
+}
+.star {
+  padding: 6rpx;
+}
+.star-icon {
+  font-size: 56rpx;
+  line-height: 1.2;
+  color: #E0E0E0;
+}
+.star-on .star-icon {
+  color: #F5B301;
+}
+
 /* 弹窗 */
 .modal-mask {
   position: fixed;

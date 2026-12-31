@@ -67,6 +67,19 @@
     </view>
   </view>
 
+  <!-- 优惠券入口：仅顾客视图可见，紧挨在「个人信息」入口下面。
+       点开是一个弹窗，里面能用券码兑换，也能把已有的券按金额/到期时间排序。 -->
+  <view wx:if="{{!isAdmin}}" class="card info-entry-card" bindtap="openCoupons">
+    <view class="info-entry-left">
+      <view class="info-entry-title">{{L.profile.couponEntryTitle}}</view>
+      <view class="info-entry-sub">{{L.profile.couponEntrySub}}</view>
+    </view>
+    <view class="info-entry-right">
+      <text wx:if="{{couponCount > 0}}" class="info-entry-state">{{couponCountText}}</text>
+      <text class="info-entry-arrow">›</text>
+    </view>
+  </view>
+
   <!-- 化妆品管理入口：仅化妆师视图可见。角标只读 storage 缓存，
        不为了这个数字发云函数调用（见 profile.js 的 refreshCosmeticBadge）。
        这一整块属于化妆师后台，**不参与翻译**，保持中文。 -->
@@ -88,6 +101,18 @@
     <view class="info-entry-left">
       <view class="info-entry-title">注意事项管理</view>
       <view class="info-entry-sub">上传 / 替换顾客预约后看到的提示图</view>
+    </view>
+    <view class="info-entry-right">
+      <text class="info-entry-arrow">›</text>
+    </view>
+  </view>
+
+  <!-- 优惠券管理入口：仅化妆师视图可见。填面额 → 生成 10 位券码。
+       同样属于化妆师后台，**不参与翻译**，保持中文。 -->
+  <view wx:if="{{isAdmin}}" class="card info-entry-card" bindtap="openCouponAdmin">
+    <view class="info-entry-left">
+      <view class="info-entry-title">优惠券管理</view>
+      <view class="info-entry-sub">生成优惠券码与面额</view>
     </view>
     <view class="info-entry-right">
       <text class="info-entry-arrow">›</text>
@@ -116,3 +141,56 @@
   bind:close="closeInfo"
   bind:save="onSaveInfo"
 />
+
+<!-- 优惠券弹窗：顶部输入券码兑换，下面是可切换排序的券列表。
+     刻意做在个人中心页面里，不另起自定义组件 ——
+     这个项目只有 infoForm / adminPanel / scheduleGrid 三个组件，不随便加第四个。 -->
+<view wx:if="{{couponOpen}}" class="coupon-mask" bindtap="closeCoupons">
+  <view class="coupon-panel" catchtap="noop">
+
+    <view class="coupon-title">{{L.coupon.title}}</view>
+
+    <!-- 券码兑换 -->
+    <view class="coupon-redeem">
+      <input class="coupon-input" placeholder="{{L.coupon.codePlaceholder}}" value="{{couponCode}}"
+             bindinput="onCouponCodeInput" confirm-type="done" bindconfirm="redeemCoupon" />
+      <button class="coupon-redeem-btn" bindtap="redeemCoupon" loading="{{redeeming}}" disabled="{{redeeming}}">
+        {{L.coupon.redeem}}
+      </button>
+    </view>
+
+    <!-- 排序：按金额 / 按到期时间 / 已过期。
+         第三颗「已过期」靠右对齐到最右边（margin-left:auto）——
+         过期券自动归到那一档，不混在前两档里 -->
+    <view class="coupon-sorts">
+      <view class="coupon-sort {{couponSort === 'amount' ? 'on' : ''}}" data-v="amount" bindtap="onCouponSort">
+        {{L.coupon.sortByAmount}}
+      </view>
+      <view class="coupon-sort {{couponSort === 'expire' ? 'on' : ''}}" data-v="expire" bindtap="onCouponSort">
+        {{L.coupon.sortByExpiry}}
+      </view>
+      <view class="coupon-sort right {{couponSort === 'expired' ? 'on' : ''}}" data-v="expired" bindtap="onCouponSort">
+        {{L.coupon.sortExpired}}
+      </view>
+    </view>
+
+    <scroll-view scroll-y class="coupon-scroll">
+      <view wx:if="{{couponLoading}}" class="coupon-empty">{{L.common.loading}}</view>
+      <view wx:elif="{{coupons.length === 0}}" class="coupon-empty">
+        {{couponSort === 'expired' ? L.coupon.emptyExpired : L.coupon.empty}}
+      </view>
+
+      <view wx:for="{{coupons}}" wx:key="_id" class="coupon-item {{item.expired ? 'is-expired' : ''}}">
+        <view class="coupon-amount">¥{{item.amount}}</view>
+        <view class="coupon-body">
+          <view class="coupon-code">{{item.code}}</view>
+          <view class="coupon-expire">{{item.expiryText}}</view>
+        </view>
+        <view class="coupon-tag {{item.expired ? 'is-expired' : ''}}">{{item.statusText}}</view>
+      </view>
+    </scroll-view>
+
+    <button class="coupon-close" bindtap="closeCoupons">{{L.common.close}}</button>
+
+  </view>
+</view>

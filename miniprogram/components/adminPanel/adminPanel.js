@@ -62,6 +62,9 @@ Component({
     reviewBookingLabel: '',
     reviewContent: '',
     reviewTime: '',
+    // 顾客给的星级（1~5）。老评价没这个字段 → 0 = 整行不显示。
+    reviewRating: 0,
+    starScores: [1, 2, 3, 4, 5],
   },
 
   // 只校验本地是否存在令牌，真正的鉴权在云函数。
@@ -350,11 +353,13 @@ Component({
         reviewContent: b.review.content || '',
         // updateTime 是最后一次修改的时间，老数据没有就退回 createTime
         reviewTime: formatDateTime(b.review.updateTime || b.review.createTime),
+        // 星级：顾客没打分的（老评价）这里是 0 → 星星那一行不显示
+        reviewRating: Number(b.review.rating) || 0,
       });
     },
 
     closeReview() {
-      this.setData({ showReview: false, reviewContent: '' });
+      this.setData({ showReview: false, reviewContent: '', reviewRating: 0 });
     },
 
     // 弹窗内层用 catchtap 挡住冒泡，否则点弹窗里的内容会顺手把弹窗关了

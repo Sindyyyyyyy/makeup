@@ -1,0 +1,313 @@
+/* pages/adminCoupons/adminCoupons.wxss - 优惠券管理页 */
+.container {
+  padding: 24rpx;
+  padding-bottom: 120rpx;
+  min-height: 100vh;
+  box-sizing: border-box;
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24rpx;
+}
+.back-btn {
+  color: #C95B7C;
+  font-size: 28rpx;
+  font-weight: 500;
+  padding: 8rpx 0;
+}
+.page-title {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #4A4A4A;
+}
+
+.login-tip {
+  text-align: center;
+  color: #BBB;
+  font-size: 26rpx;
+  padding: 40rpx 0;
+}
+
+/* ============ 待领取概览 ============ */
+.summary {
+  display: flex;
+  align-items: center;
+  background: #FFFFFF;
+  border-radius: 24rpx;
+  padding: 24rpx 28rpx;
+  margin-bottom: 20rpx;
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.04);
+}
+.sum-main {
+  display: flex;
+  align-items: baseline;
+  flex-shrink: 0;
+  margin-right: 24rpx;
+}
+.sum-total {
+  font-size: 48rpx;
+  font-weight: 700;
+  color: #C95B7C;
+}
+.sum-unit {
+  font-size: 24rpx;
+  color: #B89C8A;
+  margin-left: 6rpx;
+}
+.sum-right {
+  display: flex;
+  flex-direction: column;
+  gap: 6rpx;
+  flex: 1;
+  min-width: 0;
+}
+.sum-tip {
+  font-size: 24rpx;
+  color: #999;
+}
+
+/* ============ 刚生成的券码 ============ */
+.last-card {
+  background: linear-gradient(135deg, #FFF0F4 0%, #FFE4EC 100%);
+  border: 2rpx solid #FFB6C8;
+  border-radius: 24rpx;
+  padding: 24rpx;
+  margin-bottom: 24rpx;
+}
+.last-title {
+  font-size: 26rpx;
+  color: #C95B7C;
+  font-weight: 600;
+}
+.last-code {
+  font-size: 40rpx;
+  font-weight: 700;
+  color: #4A4A4A;
+  letter-spacing: 4rpx;
+  margin: 16rpx 0;
+  word-break: break-all;
+}
+.last-ops {
+  display: flex;
+  gap: 12rpx;
+}
+.last-tip {
+  font-size: 22rpx;
+  color: #B89C8A;
+  margin-top: 14rpx;
+  line-height: 1.5;
+}
+
+/* ============ 券列表 ============ */
+.coupon-list {
+  margin-bottom: 24rpx;
+}
+.empty {
+  text-align: center;
+  color: #BBB;
+  padding: 60rpx 0;
+  font-size: 26rpx;
+}
+.coupon-card {
+  display: flex;
+  align-items: center;
+  background: #FFFFFF;
+  border: 2rpx solid #FFE0E8;
+  border-radius: 20rpx;
+  padding: 20rpx;
+  margin-bottom: 16rpx;
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.04);
+}
+/* 已过期的券整行灰掉 */
+.coupon-card.out {
+  opacity: 0.5;
+}
+.coupon-main {
+  flex: 1;
+  min-width: 0;
+}
+.coupon-code {
+  font-size: 30rpx;
+  font-weight: 600;
+  color: #4A4A4A;
+  letter-spacing: 2rpx;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.coupon-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24rpx;
+  font-size: 24rpx;
+  color: #999;
+  margin-top: 10rpx;
+}
+.coupon-ops {
+  display: flex;
+  gap: 12rpx;
+  flex-shrink: 0;
+  margin-left: 16rpx;
+}
+
+/* 操作按钮（照 adminStyles / adminCosmetics 的 .op-btn 样式） */
+.op-btn {
+  color: #C95B7C;
+  font-size: 24rpx;
+  border: 2rpx solid #FFB6C8;
+  border-radius: 24rpx;
+  padding: 6rpx 20rpx;
+}
+.op-btn.danger {
+  color: #999;
+  border-color: #EEE;
+}
+
+/* ============ 表单 ============ */
+.form-card {
+  background: #FFFFFF;
+  border-radius: 24rpx;
+  padding: 24rpx;
+  margin-bottom: 24rpx;
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.04);
+}
+.form-title {
+  font-size: 28rpx;
+  font-weight: 600;
+  color: #C95B7C;
+  margin-bottom: 20rpx;
+}
+.field {
+  margin-bottom: 18rpx;
+}
+.field-label {
+  display: block;
+  font-size: 24rpx;
+  color: #B89C8A;
+  margin-bottom: 8rpx;
+}
+.field-label i {
+  color: #C95B7C;
+  font-style: normal;
+  margin-left: 4rpx;
+}
+.form-input {
+  border: 2rpx solid #FFE0E8;
+  border-radius: 12rpx;
+  padding: 16rpx;
+  font-size: 28rpx;
+  background: #FFF8FA;
+  height: auto;
+  box-sizing: border-box;
+}
+/* picker 包在 view 里，样式跟 input 对齐 */
+.form-input.picker {
+  min-height: 34rpx;
+  line-height: 34rpx;
+}
+.form-input.placeholder {
+  color: #C9B8C0;
+}
+.form-hint {
+  font-size: 22rpx;
+  color: #B89C8A;
+  margin-top: 12rpx;
+  line-height: 1.5;
+}
+.switch {
+  display: flex;
+  gap: 12rpx;
+}
+.switch-btn {
+  flex: 1;
+  text-align: center;
+  font-size: 24rpx;
+  color: #999;
+  background: #F8F8F8;
+  border-radius: 12rpx;
+  padding: 12rpx 8rpx;
+}
+.switch-btn.active {
+  background: linear-gradient(135deg, #FFE0E8 0%, #FFD4DE 100%);
+  color: #C95B7C;
+  font-weight: 500;
+}
+.switch-body {
+  margin-top: 14rpx;
+}
+.form-btns {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 24rpx;
+}
+
+/* 按钮 */
+.btn-primary {
+  flex: 1;
+  background: linear-gradient(135deg, #C95B7C 0%, #E895A8 100%);
+  color: #FFFFFF !important;
+  border-radius: 32rpx;
+  font-size: 28rpx;
+  border: none;
+}
+.btn-primary[disabled] {
+  opacity: 0.6;
+}
+
+/* 说明。默认收起只露两行（-webkit-line-clamp），点标题右边的三角展开。 */
+.tips {
+  background: #FFFFFF;
+  border-radius: 24rpx;
+  padding: 24rpx;
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.04);
+}
+.tips-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12rpx;
+}
+.tips-title {
+  font-size: 28rpx;
+  font-weight: 600;
+  color: #C95B7C;
+}
+.tips-toggle {
+  display: flex;
+  align-items: center;
+  padding: 4rpx 12rpx;
+  border: 2rpx solid #FFE0E8;
+  border-radius: 24rpx;
+}
+.tips-toggle-text {
+  font-size: 22rpx;
+  color: #C95B7C;
+  margin-right: 6rpx;
+}
+.tips-arrow {
+  font-size: 22rpx;
+  color: #C95B7C;
+  line-height: 1;
+}
+/* 正文：<text> 里的 \n 会渲染成换行，所以整段是一串文本行，
+   line-clamp 按行截断（收起时只露两行并带省略号）。
+   展开时改成 display:block 而不是 line-clamp:unset —— 各端对
+   line-clamp 关键字的支持不一致，切 display 最稳。 */
+.tips-text {
+  font-size: 24rpx;
+  color: #666;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.tips-text.collapsed {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.tips-text.expanded {
+  display: block;
+}

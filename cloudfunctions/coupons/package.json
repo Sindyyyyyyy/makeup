@@ -1,0 +1,13 @@
+{
+  "name": "coupons",
+  "version": "1.0.0",
+  "description": "顾客优惠券（查看我的券、用券码兑换）",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3",
+    "sax": "1.8.1"
+  },
+  "overrides": {
+    "sax": "1.8.1"
+  }
+}

@@ -1,0 +1,97 @@
+<!-- pages/adminCoupons/adminCoupons.wxml - 优惠券管理（化妆师后台，保持中文） -->
+<view class="container">
+  <view class="page-header">
+    <view class="back-btn" bindtap="goBack">‹ 返回</view>
+    <text class="page-title">优惠券管理</text>
+    <view style="width:80rpx"></view>
+  </view>
+
+  <view wx:if="{{!isAdmin}}" class="login-tip">
+    <text>请先在「化妆师后台」登录后再管理优惠券</text>
+  </view>
+
+  <block wx:else>
+    <!-- 待领取概览。列表里只有**还没被兑换**的券，顾客领走的那张自己会消失 -->
+    <view class="summary">
+      <view class="sum-main">
+        <text class="sum-total">{{pendingCount}}</text>
+        <text class="sum-unit">张</text>
+      </view>
+      <view class="sum-right">
+        <text class="sum-tip">待领取的券码</text>
+        <text class="sum-tip">顾客兑换后自动从列表消失</text>
+      </view>
+    </view>
+
+    <!-- 刚生成的券码：高亮出来等她复制（生成动作省掉一次全量拉取） -->
+    <view wx:if="{{lastCode}}" class="last-card">
+      <view class="last-title">新生成的优惠券码</view>
+      <view class="last-code">{{lastCode}}</view>
+      <view class="last-ops">
+        <view class="op-btn" bindtap="copyLast">复制券码</view>
+      </view>
+      <view class="last-tip">把这串码发给顾客，顾客在个人中心 →「优惠券」里输入就能领到</view>
+    </view>
+
+    <!-- 券列表：只有还没被兑换的券 -->
+    <view class="coupon-list">
+      <view wx:if="{{loading && list.length === 0}}" class="empty">加载中…</view>
+      <view wx:elif="{{list.length === 0}}" class="empty">还没有待发放的优惠券，在下方生成一张吧 🌸</view>
+
+      <view wx:for="{{list}}" wx:key="_id" class="coupon-card {{item.expired ? 'out' : ''}}">
+        <view class="coupon-main">
+          <view class="coupon-code">{{item.code}}</view>
+          <view class="coupon-meta">
+            <text>面额 ¥{{item.amount}}</text>
+            <text>{{item.expiryText}}</text>
+          </view>
+        </view>
+        <view class="coupon-ops">
+          <view class="op-btn" data-code="{{item.code}}" bindtap="copyCode">复制</view>
+          <view class="op-btn danger" data-id="{{item._id}}" bindtap="deleteCoupon">删除</view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 生成表单 -->
+    <view class="form-card">
+      <view class="form-title">生成优惠券码</view>
+
+      <view class="field">
+        <text class="field-label">面额（元）<i>*</i></text>
+        <input class="form-input" type="digit" placeholder="如 100" value="{{form.amount}}"
+               bindinput="onAmountInput" />
+      </view>
+
+      <view class="field">
+        <text class="field-label">到期日</text>
+        <view class="switch">
+          <view class="switch-btn {{noExpiry ? '' : 'active'}}" data-v="dated" bindtap="setExpiryMode">指定到期日</view>
+          <view class="switch-btn {{noExpiry ? 'active' : ''}}" data-v="never" bindtap="setExpiryMode">长期有效</view>
+        </view>
+        <view wx:if="{{!noExpiry}}" class="switch-body">
+          <picker mode="date" value="{{form.expireDate}}" start="{{today}}" bindchange="onDateChange">
+            <view class="form-input picker {{form.expireDate ? '' : 'placeholder'}}">{{form.expireDate || '选择日期'}}</view>
+          </picker>
+          <view class="form-hint">默认一年后。顾客端按这个日期算「有效期至」。</view>
+        </view>
+      </view>
+
+      <view class="form-btns">
+        <button class="btn-primary" bindtap="createCoupon" loading="{{saving}}" disabled="{{saving}}">生成优惠券码</button>
+      </view>
+    </view>
+
+    <!-- 操作说明 -->
+    <view class="tips">
+      <view class="tips-head" bindtap="toggleTips">
+        <view class="tips-title">💡 操作说明</view>
+        <view class="tips-toggle">
+          <text class="tips-toggle-text">{{tipsExpanded ? '收起' : '展开'}}</text>
+          <text class="tips-arrow">{{tipsExpanded ? '▲' : '▼'}}</text>
+        </view>
+      </view>
+      <text class="tips-text {{tipsExpanded ? 'expanded' : 'collapsed'}}">{{tipsText}}</text>
+    </view>
+  </block>
+</view>

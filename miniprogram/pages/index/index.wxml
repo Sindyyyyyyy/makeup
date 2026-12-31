@@ -147,6 +147,21 @@
       <view class="form-static">{{reviewBookingLabel}}</view>
     </view>
 
+    <!-- 五星评价：放在「本次预约」下面、「评价内容」上面。
+         点第 N 颗星 = N 星；再点同一颗 = 取消（回到 0 = 不打分）。
+         reviewRating 是 0~5 的整数，选中的前 N 颗亮起来。 -->
+    <view class="form-row">
+      <text class="form-label">{{L.index.reviewRating}}</text>
+      <view class="star-row">
+        <view wx:for="{{starScores}}" wx:key="*this"
+              class="star {{reviewRating >= item ? 'star-on' : ''}}"
+              data-score="{{item}}" bindtap="onReviewStar">
+          <text class="star-icon">★</text>
+        </view>
+      </view>
+      <view class="review-hint">{{L.index.reviewRatingHint}}</view>
+    </view>
+
     <view class="form-row">
       <text class="form-label">{{L.index.reviewContent}}</text>
       <textarea class="review-textarea" maxlength="200" value="{{reviewContent}}"

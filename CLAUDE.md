@@ -10,7 +10,7 @@ A WeChat Mini Program (微信小程序) for a makeup artist's appointment bookin
 
 Two halves that talk only through cloud functions:
 
-- **Mini program** (`miniprogram/`) — plain WXML/WXSS/JS, no framework, no npm. Pages are registered in `miniprogram/app.json` (`pages/index`, `pages/profile`, `pages/adminLogin`, `pages/adminSlots`, `pages/adminStyles`, `pages/adminCosmetics`, `pages/adminNotices`) and nothing else may be added there without registering it. Shared UI lives in `miniprogram/components/` (`infoForm`, `adminPanel`, `scheduleGrid`); a page must declare them in its own `.json` `usingComponents`. A component directory's files must be named after the directory (`adminPanel/adminPanel.js`), **not** `index.js` — `usingComponents` paths are resolved literally. Static images live in `miniprogram/images/` (the tabBar icons plus `notice.jpg`, the bundled fallback for the 注意事项弹窗). WeChat's cloud quickstart leftovers (`pages/example`, `components/cloudTipModal`, `envList.js`, `images/`) were moved to `delete/` — see that folder's README; the tabBar icons in `images/tabbar/` were copied from there and recolored to the project palette with Pillow.
+- **Mini program** (`miniprogram/`) — plain WXML/WXSS/JS, no framework, no npm. Pages are registered in `miniprogram/app.json` (`pages/index`, `pages/profile`, `pages/adminLogin`, `pages/adminSlots`, `pages/adminStyles`, `pages/adminCosmetics`, `pages/adminNotices`, `pages/adminCoupons`) and nothing else may be added there without registering it. Shared UI lives in `miniprogram/components/` (`infoForm`, `adminPanel`, `scheduleGrid`); a page must declare them in its own `.json` `usingComponents`. A component directory's files must be named after the directory (`adminPanel/adminPanel.js`), **not** `index.js` — `usingComponents` paths are resolved literally. Static images live in `miniprogram/images/` (the tabBar icons plus `notice.jpg`, the bundled fallback for the 注意事项弹窗). WeChat's cloud quickstart leftovers (`pages/example`, `components/cloudTipModal`, `envList.js`, `images/`) were moved to `delete/` — see that folder's README; the tabBar icons in `images/tabbar/` were copied from there and recolored to the project palette with Pillow.
 
 ### 双端首页（顾客 ⇄ 化妆师）
 
@@ -91,9 +91,10 @@ There is no custom component other than `components/infoForm`, `components/admin
 ### Cloud database collections
 
 - `timeSlots` — one doc per `date` (`YYYY-MM-DD`), shape `{ date, windows: { '<时间范围id>': { open, booked, done, styles? } } }` where `styles` is a list of `{ name, price }` (the 妆造 options offered for that range). 文档里**不存时间**——时间在配置文档里（见「时间段是数据」一节）。Created lazily by `adminSetTimeSlot` (ranges without an entry are closed). 旧文档是平铺的 `{date, morning:{…}}`，读取时自动并进 `windows`（旧时段名直接当 id 用 → 旧预约仍然对得上）。**另有一篇 `_id='slot_times'` 的配置文档**（时间范围的起止时间）——它没有 `date` 字段，所以按日期查时段表的所有查询都不会命中它；`adminListSlots` 不带日期区间时会把没有 `date` 的文档滤掉。
-- `bookings` — one doc per appointment: `_openid`, `date`, `slot`, `slotName`, `name`, `skinType`, `remark`, `styleName`, `stylePrice`, `styleRefPhotos`, `status`, `createTime`, `updateTime`. `styleRefPhotos` 是「想画的妆容照片」（见「想画的妆容照片」一节），选填。`review` 是顾客对这一单的评价 `{ content, createTime, updateTime }`（见「顾客评价」一节），只有「已完成」的单才有。
+- `bookings` — one doc per appointment: `_openid`, `date`, `slot`, `slotName`, `name`, `skinType`, `remark`, `styleName`, `stylePrice`, `styleRefPhotos`, `status`, `createTime`, `updateTime`. `styleRefPhotos` 是「想画的妆容照片」（见「想画的妆容照片」一节），选填。`review` 是顾客对这一单的评价 `{ content, rating, createTime, updateTime }`（见「顾客评价」一节），只有「已完成」的单才有。`rating` 是可选的星级（1~5），没打分的评价**没有**这个字段。
 - `users` — one doc per customer, keyed by `doc(openid)`: `_openid`, `avatarUrl`, `nickname`, `info`, `updateTime`, and the server-owned `admin` / `adminUpdateTime` (see 免密登录 below). `info` is the 个人信息表 written by `pages/profile`: `gender`, `skinType`, `sensitiveLevel`, `hasAcne`, `hasCosmeticSurgery`, `hasAllergy`, `allergyNote`, `photos` (array of cloud-storage fileIDs, ≤ 5). Two fields are conditional and the server enforces it, not just the UI: `sensitiveLevel` is kept only while `skinType === '敏感性'`, and `allergyNote` only while `hasAllergy === '有'` — a stale free-text value is dropped whenever its parent toggle turns off. **`admin` must never enter any whitelist patch or the `get` response — it is written only by `adminLogin`/`adminLogout`.** **This collection must be created manually in the cloud console** (permission: 仅创建者可读写) — the function turns the resulting `-502005` into a readable message but cannot create it itself. Without it, passwordless re-mint always fails and the artist re-enters the password every time.
 - `noticeImages` — 化妆注意事项图片，一文档一张图：`lang`（`zh` / `en`，中英文各一组）、`fileID`（云存储 `notice/` 目录）、`sort`、`createTime`、`updateTime`。每种语言最多 5 张（服务端硬限制）。集合里还有一篇 `_id='meta'` 的标记文档（**没有 `lang` 字段**，所以任何按 `lang` 过滤的查询都命中不到它）：它的作用是标记「这个集合被化妆师管理过」——一旦存在，`getNoticeImage` 就不再回退旧图。详见「注意事项图（可多张、可自维护）」一节。**首次写入时云数据库会隐式创建集合**；万一环境关掉了自动创建，函数会把 `-502005` 翻译成「去控制台新建集合 noticeImages」的提示。
+- `coupons` — 一张券码一条文档：`_id`（**归一化大写后的券码**，主键）、`code`（原始大小写混合的券码，给人看）、`amount`（面额，元）、`expireDate`（`YYYY-MM-DD`，`''` = 长期有效）、`active`、`redeemed`（**是否已被兑换**，布尔）、`usedBy`（兑换者 openid，仅在已兑换时有意义）、`usedTime`、`createTime`。**一张券只能被兑换一次**，所以「谁拿到了哪张券」不用第二个集合 —— 顾客的券 = `usedBy` 等于自己 openid 的那些文档。详见「优惠券」一节。
 
 ### Customer profile (头像/昵称/个人信息表)
 
@@ -299,13 +300,30 @@ Per-slot 妆造 options and prices are configured by the admin (后台首页课�
 
 化妆师把预约标记成「已完成」之后，顾客端首页「我的预约」的卡片上出现 **评价** 按钮；评价完变成 **查看评价**（同一个弹窗，内容可改，改完「保存修改」）。已取消 / 已拒绝 / 待确认 / 已确认的卡片**一个按钮都不动**。
 
-- **评价挂在预约文档上**：`bookings.review = { content, createTime, updateTime }`，**不建 `reviews` 集合**。因为 `listWeekSchedule`（顾客端）和 `adminGetBookings`（后台）都**不带 projection 地返回整条预约文档**，`review` 自动跟着回包走 —— 页面判断「评价过没有」**一次云函数调用都不用多打**，也不用手动去控制台建集合。
-- **顾客端**（`pages/index`）：弹窗直接用 `myBookings` 里的本地数据填（`openReview`），提交走新云函数 `submitReview`（`bookingId` + `content`）。成功后就地打补丁 `myBookings.map(...)`，**不重拉整张列表**。
-- **后台**（`components/adminPanel`）：「已完成**且**顾客评价过」的卡片才显示「查看评价」按钮（`item.hasReview`），点开弹框用本地数据填 —— 同样零额外调用。后台不参与翻译，文案直接写中文。
-- **服务端是硬约束**：`submitReview` 只认 `cloud.getWXContext()` 里的 openid，归属校验 `doc._openid !== openid` 一律拒绝，**且只允许评价 `status === 'completed'` 的单**。前端的按钮只是第一层 —— `sweepOverdue` 可能刚把状态改过。
+- **评价挂在预约文档上**：`bookings.review = { content, rating, createTime, updateTime }`，**不建 `reviews` 集合**。因为 `listWeekSchedule`（顾客端）和 `adminGetBookings`（后台）都**不带 projection 地返回整条预约文档**，`review` 自动跟着回包走 —— 页面判断「评价过没有」**一次云函数调用都不用多打**，也不用手动去控制台建集合。
+- **五星评价**（可选）：顾客端评价弹窗里，「本次预约」**下面**、「评价内容」**上面**一行五颗星。点第 N 颗 = N 星，**再点同一颗 = 取消**（回到 0 = 不打分）。状态是 `data.reviewRating`（0~5 的整数），刻度数组是 `data.starScores`（`[1,2,3,4,5]`）；星星用 `bindtap` + `data-score`，**不用 radio**。选中星级存 `bookings.review.rating`（1~5 的整数）；**没选就不写这个字段**，所以老评价 / 没打分的评价读出来是 `undefined` 而不是 0 —— 后台靠 `wx:if="{{reviewRating}}"` 整行不显示。
+- **顾客端**（`pages/index`）：弹窗直接用 `myBookings` 里的本地数据填（`openReview`），提交走新云函数 `submitReview`（`bookingId` + `content` + `rating`）。成功后就地打补丁 `myBookings.map(...)`，**不重拉整张列表**（补丁里要把 `rating` 一起写回，否则关掉弹窗再打开星星又回到 0）。
+- **后台**（`components/adminPanel`）：「已完成**且**顾客评价过」的卡片才显示「查看评价」按钮（`item.hasReview`），点开弹框用本地数据填 —— 同样零额外调用。后台不参与翻译，文案直接写中文。评价弹窗里在「预约」下面只读显示星级（`reviewRating` + `starScores`，金色 `#F5B301`）。
+- **服务端是硬约束**：`submitReview` 只认 `cloud.getWXContext()` 里的 openid，归属校验 `doc._openid !== openid` 一律拒绝，**且只允许评价 `status === 'completed'` 的单**。前端的按钮只是第一层 —— `sweepOverdue` 可能刚把状态改过。星级同样在服务端校验：**必须是不传或 1~5 的整数**，别的直接拒。
 - 一单一条评价：再次提交就是「修改」，服务端覆盖同一条记录并保留第一次的 `createTime`、刷新 `updateTime`。
-- `submitReview` 只回传 `{ content }`，**不回传时间戳** —— `db.serverDate()` 序列化回客户端会变成 `{$date: ...}`，客户端用不上；后台那边是从库里原样读的。
+- `submitReview` 回传 `{ content, rating }`，**不回传时间戳** —— `db.serverDate()` 序列化回客户端会变成 `{$date: ...}`，客户端用不上；后台那边是从库里原样读的。
 - **两端各有一次通知**（详见「订阅消息」一节）：这一单被标记完成（化妆师手动点「标记完成」，或 `sweepOverdue` 定时自动结算）→ 服务端给顾客发「提醒评价」；顾客提交**首次**评价 → 服务端 `submitReview` 给每个 admin 发「评价完成」。改评价不再发消息（省额度）。所以 `submitReview` 和 `sweepOverdue` 都需要 `config.json` 里的 `subscribeMessage.send` 权限。
+
+### 优惠券（券码 → 顾客领取）
+
+化妆师在后台「优惠券管理」页填面额 → 云函数生成一串 **10 位大小写 + 数字混合**的券码 → 化妆师把这串码给顾客 → 顾客在个人中心的「优惠券」弹窗里输入券码就领到这张券。**两个云函数、一个集合**：`coupons`（顾客端：`list` 我的券 / `redeem` 用券码兑换）、`adminCoupons`（后台：`list` / `create` 生成 / `delete`），共用集合 `coupons`。
+
+- **券码归一化**：`_id` 是**大写后**的券码，顾客手输大小写不同也能对上（只查主键，不用建任何索引）；`code` 字段存**原始大小写混合**的那一串，是给人看、给人念的。字符集刻意剔掉易混的 `0/O/1/I/l` —— 券码是要顾客照着敲进去的，少一个「O 还是 0」的歧义就少一批输错的码；10 位 ≈ 58 bit 熵，撞码概率可以忽略（服务端仍然查一次重，`doc(id).set()` 前先确认没人用过）。
+- **一张券只能兑换一次**：兑换用 `where({_id, redeemed:false}).update()` 做**原子占用**（不能「先查后写」—— 两个请求会都查到未兑换，然后都写进去），`stats.updated !== 1` 就是被别人抢先了。**「未兑换」用布尔字段 `redeemed` 表达，不用「`usedBy === ''`」这种空字符串哨兵** —— 空字符串等值匹配不在云数据库的文档承诺范围内，拿它当查询条件一旦不匹配就是「券全都不见了」的静默故障；布尔等值匹配是标准行为。`redeemed` 字段一定要写（`false`），缺字段同样匹配不上，券会被永久锁死。
+- **openid 绝不回客户端**：顾客端和后台拿到的都只有一个 `redeemed` 布尔值；别人的券被兑换时只说「已被使用」，不说是谁的。自己的券重复兑换单独报 `ALREADY_MINE`。
+- **顾客端弹窗做在 `pages/profile` 里**（不进 `components/`）：这个项目只有 `infoForm` / `adminPanel` / `scheduleGrid` 三个组件，不随便加第四个。顶部是券码输入框 + 兑换按钮，下面是排序切换 + 券列表。入口在「个人信息」入口**下面**，仅顾客视图可见（`wx:if="{{!isAdmin}}"`）；化妆师那边是另一个入口「优惠券管理」。
+- **排序纯本地算，三档**：`按金额` = 面额大→小；`按到期时间` = 快到期→远期，长期有效（无到期日）排最后；**`已过期`** = 过期券自动归到这一档（最近刚过期的排最前），这一档里的券**整行变暗色**（`opacity` 压暗 + 面额从粉改成灰）。过期券**不混在前两档里** —— 分类在 `applyCouponView` 里按 `expired` 过滤，排序比较函数只管档内顺序。第三颗按钮靠右对齐到最右边（`margin-left:auto`）。点排序按钮**一次云调用都不发**。
+- **券列表刻意不缓存**：券刚兑换、刚过期都要立刻看到（和注意事项图列表一个道理）。打开弹窗现拉一次（`coupons{action:'list'}`），兑换成功后**就地插入本地列表**，省掉一次重拉（一次兑换从 2 次调用降到 1 次）。
+- **角标数字只读 storage 缓存**（`coupon_count`），和化妆品到期角标一个路子 —— 不为这个数字发云调用；数字在打开弹窗、兑换成功时更新。
+- **后台只列「还没发出去」的券**：已被兑换的券**直接从后台消失** —— 它已经在顾客手里，再显示、再让化妆师去删，都是在动顾客的东西。所以 `adminCoupons{action:'list'}` 只返回 `redeemed === false` 的券（单字段查 + 内存排序，不建复合索引），页面顶上的「待领取 N 张」数的就是这些。**删除也只对未兑换的券开放**：`delete` 先原子地「停用」它（`where({_id, redeemed:false}).update({active:false})` —— 读和写之间被顾客领走就更新不到，于是走不到真正的删除），已被兑换的券一律拒删（`code:'REDEEMED'`）。
+- **文案参与翻译**（`i18n.js` 的 `coupon.*`，zh/en 都要有，en 缺词会静默回退中文）；**后台那一侧保持中文**（和化妆品 / 注意事项管理一致）。
+- **后台页** `pages/adminCoupons`：顶部「待领取 N 张」概览（列表里每张都是还没发出去的券）、默认到期日 = 今天 + 一年（可改，或切「长期有效」）、生成后高亮新券码 + 一键复制、列表每行「复制 / 删除」、删除要先弹窗确认（确认文案写的是「这串码作废了，顾客再也兑换不了」）。页面开了下拉刷新 —— 顾客领走一张之后下拉一下，列表就少一张。
+- **部署**：两个新云函数都要「上传并部署：云端安装依赖」（`package.json` 里 `sax` 必须钉 `1.8.1`，见「云函数依赖冻结」一节）。`coupons` 集合由后台第一次生成券时隐式创建；万一环境关了自动创建，函数会把 `-502005` 翻译成「去控制台新建集合 coupons」。
 
 ### 注意事项图（可多张、可自维护）
 
@@ -364,6 +382,7 @@ Per-slot 妆造 options and prices are configured by the admin (后台首页课�
 | 改时段起止时间 | `adminSlotTimes` → `slotTimes` | `scheduleGrid.patchCellTime()` / 时间管理页重建 `rows` |
 | 写顾客评价 | `submitReview` → `review` | `pages/index` 就地改 `myBookings` 那一条 |
 | 注意事项图片增删 / 排序 | `adminNoticeImages` → `image`（含 `id`） | `pages/adminNotices` 就地改本地 `all` 列表 |
+| 生成优惠券 / 兑换优惠券 | `adminCoupons` → `coupon` / `coupons` → `coupon` | `pages/adminCoupons` 就地插入列表 / `pages/profile` 就地插入 `couponRaw` |
 
 **顾客评价也不额外花云函数调用**：评价挂在预约文档上，`listWeekSchedule` / `adminGetBookings` 返回整条预约文档时 `review` 就跟着回来了。
 
