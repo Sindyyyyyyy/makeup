@@ -12,7 +12,7 @@
 //
 // 方法必须放在 methods 下：Component 会静默丢弃顶层方法。
 const {
-  PART_DEFS, computeWeekDates, isSlotExpired,
+  PART_DEFS, computeWeekDates, isSlotExpired, isSlotStarted,
   normalizeConfig, normalizeDayDoc, windowsFor, buildPartRows,
 } = require('../../utils/slots.js');
 const { isLoggedIn } = require('../../utils/role.js');
@@ -30,7 +30,8 @@ const TIPS_TEXT = [
   '· 已有预约的时段无法关闭，请先在预约列表中处理',
   '· 已完成的时段默认不可点击，妆造与状态均已锁定',
   '· 今天以前的时段除「已完成」外一律显示「时段已过」，不再接受修改',
-  '· 当天已过结束时刻且无人预约的时段（如 11 点后的上午）也显示「时段已过」；已预约/已完成的仍保留原状态，方便查看和处理',
+  '· 时间段过了会自动结算：开始了还没人约的显示「不可约」；开始了还没确认的预约自动拒绝；已确认的过了结束时刻自动标完成',
+  '· 当天已开始、没人预约的时段显示「不可约」；已过结束时刻的显示「时段已过」；已预约/已完成的仍保留原状态，方便查看和处理',
   '· 每个时间段的起止时间在「时间管理」里改：点某一天的上午/下午/晚上，就能把它拆成几段',
 ].join('\n');
 
@@ -43,20 +44,29 @@ const TIPS_TEXT = [
 //      09:30-11:30）。没有预约的格子这时也翻篇了；已有预约或已完成的要留着，
 //      她还得靠这一格看到「这天有人来过」并去处理。
 //
-// 时段过了之后服务端还有定时结算（cloudfunctions/sweepOverdue）：
-// pending → rejected（booked 置回 false）、confirmed → completed（done 置 true），
-// 所以规则 1 落到的几乎总是这两种已结算状态，不必靠格子自己去猜。
+// unavailable 是「不可约」：这个时间范围**已经开始**（过了开始时刻）却还没人预约。
+// 临时约来不及，所以它不能再被约上 —— 顾客端到点就从可约列表里消失，
+// 服务端 createBooking 也按开始时刻拒单；后台这边把它明确写成「不可约」，
+// 而不是继续挂着「开放中」让人以为还能约。
+// 服务端定时结算（cloudfunctions/sweepOverdue）同时按规则②把这类格子上
+// 「待确认」的预约自动拒绝、按规则③把「已确认」的自动标完成，
+// 所以这里显示的状态和库里的最终状态是一致的。
 //
 // custom 为真表示这一天的这一段被单独调整过时间，界面上标一个小钟。
-function toCell(w, pastDate, expiredSlot) {
+function toCell(w, pastDate, expiredSlot, startedSlot) {
+  const booked = !!w.booked;
+  const done = !!w.done;
+  const past = done ? false : (!!pastDate || (!!expiredSlot && !booked));
   return {
     id: w.id,
     part: w.part,
     open: !!w.open,
-    booked: !!w.booked,
-    done: !!w.done,
+    booked,
+    done,
     styles: Array.isArray(w.styles) ? w.styles : [],
-    past: w.done ? false : (!!pastDate || (!!expiredSlot && !w.booked)),
+    past,
+    // 不可约 = 已开始 + 没人约 + 还没翻篇（past 优先显示「时段已过」）
+    unavailable: !past && !booked && !done && !!startedSlot,
     // 只表示「就是今天且这个时间范围的结束时刻已过」，整个日期过去的格子不算，
     // 用来区分点击时给哪句提示
     expired: !!expiredSlot && !pastDate,
@@ -218,6 +228,7 @@ Component({
             { ...w, part: part.key },
             day.isPast,
             isSlotExpired(day.date, w.end),
+            isSlotStarted(day.date, w.start),
           ));
         });
       });
@@ -246,11 +257,16 @@ Component({
     // ============ 妆造编辑 ============
     // 点击格子：未开放 → 填写妆造并开放；已开放 → 编辑已开放时段的妆造
     onSlotToggle(e) {
-      const { date, slot, part, past, expired } = e.currentTarget.dataset;
+      const { date, slot, part, past, expired, unavailable } = e.currentTarget.dataset;
       if (past) {
         // 已过去的日期 vs 就是今天但这个时段已经过了——两种都说得通，给不同的提示
         const title = expired ? '该时段今天已经过了' : '已过去的日期无需开放';
         return wx.showToast({ title, icon: 'none' });
+      }
+      // 不可约：时间范围已经开始，还没结束（结束之后归「时段已过」）。
+      // 这时候再开放也没有意义——顾客端到点就看不到它了，服务端也拒单。
+      if (unavailable) {
+        return wx.showToast({ title: '该时段今天已经开始了，不能再开放预约', icon: 'none' });
       }
       const cell = this.findCell(date, slot);
       // 已完成的时段默认不可点击：妆造与状态都已归档，不再允许任何修改

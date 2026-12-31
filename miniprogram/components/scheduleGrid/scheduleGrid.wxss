@@ -181,6 +181,13 @@
   color: #1976D2;
   border: 2rpx solid #90CAF9;
 }
+/* 不可约：时间范围已经开始、还没人约（临时约来不及）。
+   比 .closed 稍重一点（它是实线浅底），跟「时段已过」的超浅灰区分开。 */
+.slot-btn.unavailable {
+  background: #F3F1F2;
+  color: #A8989F;
+  border: 2rpx solid #DED5D9;
+}
 /* 已过去的日期：和顾客端首页一致，置灰 + 虚线，排在最后以便覆盖 open/booked/closed */
 .slot-btn.past {
   background: #FAFAFA;

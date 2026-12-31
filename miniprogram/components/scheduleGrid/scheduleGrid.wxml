@@ -29,13 +29,14 @@
         <!-- 一个时段框里可能有多个时间范围，竖着排。按钮高度按时间范围时长分摊：
              只开一段占满整个框，开两段就各占一半 -->
         <view wx:for="{{grid[slot._idx][date._idx]}}" wx:for-item="w" wx:key="id"
-              class="slot-btn {{w.past ? 'past' : (w.open ? (w.booked ? (w.done ? 'done' : 'booked') : 'open') : 'closed')}}"
+              class="slot-btn {{w.past ? 'past' : (w.unavailable ? 'unavailable' : (w.open ? (w.booked ? (w.done ? 'done' : 'booked') : 'open') : 'closed'))}}"
               style="flex: {{w.span}} 1 0px;"
               bindtap="onSlotToggle"
               data-date="{{date.date}}"
               data-slot="{{w.id}}"
               data-part="{{w.part}}"
               data-past="{{w.past}}"
+              data-unavailable="{{w.unavailable}}"
               data-expired="{{w.expired}}">
           <!-- 这一天的这一段被单独改过时间：角标提示，具体时间看弹窗 -->
           <text wx:if="{{w.custom}}" class="time-flag">⏱</text>
@@ -47,7 +48,7 @@
             <text class="cell-time">{{w.tStart}}</text>
             <text class="cell-time">{{w.tEnd}}</text>
             <view class="cell-foot">
-              <text class="cell-status">{{w.booked ? (w.done ? '已完成' : '已预约') : (w.open ? '开放中' : '点击开放')}}</text>
+              <text class="cell-status">{{w.unavailable ? '不可约' : (w.booked ? (w.done ? '已完成' : '已预约') : (w.open ? '开放中' : '点击开放'))}}</text>
               <text wx:if="{{w.open && w.styles.length > 0}}" class="style-count">{{w.styles.length}}妆造</text>
             </view>
           </block>

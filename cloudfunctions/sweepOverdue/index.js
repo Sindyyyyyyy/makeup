@@ -3,15 +3,54 @@ cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 
 const db = cloud.database();
 
+// ============ 东八区当前时刻 ============
+// 云函数运行时区不保证是东八区，统一按 UTC+8 计算「今天」和当前分钟。
+//
+// ⚠️ 这个函数以前**漏写在这一份文件里**：autoExpireOverdue() 第一件事就是调用它，
+// 于是定时器每次触发都抛 ReferenceError，整个自动结算从来没有真正跑起来过 ——
+// 「时段过了不会自动拒绝、也不会自动完成」就是这么来的。修好之后定时结算才生效。
+//
+// 仓库约定：云函数之间不共享模块，同名函数各抄一份
+// （与 createBooking/index.js 里的同名函数保持一致，改一处要同步另一处）。
+function beijingNow() {
+  const d = new Date(Date.now() + 8 * 3600 * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return {
+    date: `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`,
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
+  };
+}
+
 // ============ 过期预约自动结算 ============
-// 由 config.json 里的定时触发器每小时调用一次。
+// 由 config.json 里的定时触发器调用（默认每 15 分钟一次）。
 // 这段逻辑原先被复制粘贴进 listWeekSchedule / listMyBookings / adminGetBookings
 // 三个「读取类」函数，导致每次读列表都要全表扫一遍 bookings（最坏 301 次 DB 往返，
 // 而 adminGetBookings 分页，翻一页就重扫一次）。改为定时触发后，热路径上的
 // 列表查询回到 1-2 次 DB 读。
 const SWEEP_LIMIT = 100;
+// 扫几页就停（最多覆盖 2000 条）。剩下的下一轮继续，不会丢。
+const MAX_PAGES = 20;
 // `in` 的元素个数有上限，超过就分批查（库里没有复合索引用，只有单字段）
 const IN_CHUNK = 50;
+
+// ============ 三条自动规则 ============
+// 以 11:00-12:30 这一段为例：
+//
+//   ① 过了 11:00 还没人预约 → 这个时段变成「不可约」
+//      （临时约来不及：顾客端到点就从可约列表里消失，服务端 createBooking
+//        也按开始时刻拒单，后台课程表上显示「不可约」）
+//   ② 过了 11:00 有人预约、但化妆师还没确认 → 自动拒绝
+//      （化妆师临时有事，腾不出手来确认）
+//   ③ 有人预约且已确认 → 过了 12:30 自动标记完成
+//      （化妆师太忙，忘了手动点「标记完成」）
+//
+// 于是两个时刻各管一件事：
+//   **开始时刻** = 拒绝的触发点（规则①②），也是顾客端「不能再约」的截止线
+//   **结束时刻** = 完成的触发点（规则③）
+//
+// ⚠️ 判定口径与 miniprogram/utils/slots.js 的 isSlotStarted / isSlotExpired
+// 必须一致（那个目录不共享文件系统，只能各抄一份）。改一处记得同步另一处。
 
 // ============ 时段配置 ============
 // 权威值在 timeSlots 集合的 _id='slot_times' 文档里：
@@ -140,10 +179,24 @@ function findRangeById(cfg, date, id) {
   return null;
 }
 
-// 某一天某个时间范围的结束时刻（按 id 找）
-function effectiveEnd(cfg, date, id) {
+// 某一天某个时间范围的起止时刻。
+//
+// 优先查配置（单日覆盖优先），查不到就退回预约自带的 slotName 快照
+// （'09:30-11:30'）—— 化妆师把这个时间范围从日程里删掉时配置里就没有它了，
+// 但预约本身还带着当时的起止时间，不该因此永远结算不了
+// （化妆师改过时间的话，adminSlotTimes 会把 slotName 同步成新的）。
+//
+// 返回 null 表示起止时刻认不得 —— 那就宁可不结算也不误杀。
+function effectiveRange(cfg, date, id, slotName) {
   const hit = findRangeById(cfg, date, id);
-  return hit ? hit.range.end : '';
+  if (hit) return { start: hit.range.start, end: hit.range.end };
+  const parts = String(slotName || '').split('-');
+  if (parts.length === 2
+      && toMinutes(parts[0]) !== null
+      && toMinutes(parts[1]) !== null) {
+    return { start: parts[0], end: parts[1] };
+  }
+  return null;
 }
 
 // 日期文档里的时段状态：旧的 {date, morning:{...}} 并进 windows 映射
@@ -190,10 +243,15 @@ async function readConfig() {
 // 模板 ID 在 公众平台 → 订阅消息 → 我的模板 申请后填写。
 // 与 miniprogram/utils/notify.js、adminUpdateBooking 保持一致，改一处要改所有发消息的云函数。
 //
-// 为什么定时结算也要发消息：顾客下单时一次性授权了「标记完成 → 顾客（提醒评价）」
-// 这条模板，**那 1 条发送额度是跟这一单绑定的** —— 无论最后是化妆师手动点「标记完成」，
-// 还是定时结算把 confirmed 自动翻成 completed，这一条提醒都该发出去一次。
-// 之前这个函数不发提醒，于是自动完成的单顾客收不到消息、不知道可以评价了。
+// 为什么定时结算也要发消息：
+//   顾客下单时一次性授权了「标记完成 → 顾客（提醒评价）」这条模板，
+//   **那 1 条发送额度是跟这一单绑定的** —— 无论最后是化妆师手动点「标记完成」，
+//   还是定时结算把 confirmed 自动翻成 completed，这一条提醒都该发出去一次。
+//   之前这个函数不发提醒，于是自动完成的单顾客收不到消息、不知道可以评价了。
+//
+// ⚠️ 「自动拒绝」（pending → rejected）这条路**刻意不发消息**：TPL_CUSTOMER_RESULT
+// 只在 adminUpdateBooking 里发。自动拒绝的语义（时段已开始、化妆师没来得及处理）
+// 要不要告诉顾客属于产品决定，要改先确认文案 —— 见 CLAUDE.md「订阅消息」一节。
 const TPL_CUSTOMER_REVIEW = '7nqJY8IDCfQQ0n69vum6opcRmFlCV2XVEYJVpX0d8PY'; // 标记完成 → 顾客（提醒评价）
 
 // 订阅消息卡片点开后打开哪个版本：
@@ -270,35 +328,65 @@ async function querySlotsByDate(dates) {
   return map;
 }
 
-// pending 且时段已过 → rejected；confirmed 且时段已过 → completed
+// 取出所有「还在流程中」的预约（待确认 / 已确认）。
+//
+// 原来只取 limit(100) 一页：待确认 + 已确认的预约一旦超过 100 单，
+// 排在后面的那些就永远排不上（每轮返回的都还是那批老的），自动结算会漏单。
+// 改成翻页扫完，最多 MAX_PAGES 页。
+async function fetchSettleable() {
+  const out = [];
+  for (let page = 0; page < MAX_PAGES; page++) {
+    let res;
+    try {
+      // 只按 status 单字段过滤（复合条件需要数据库索引），日期在内存里判定
+      res = await db.collection('bookings')
+        .where({ status: db.command.in(['pending', 'confirmed']) })
+        .skip(page * SWEEP_LIMIT)
+        .limit(SWEEP_LIMIT)
+        .get();
+    } catch (e) {
+      console.warn('autoExpireOverdue 查询失败，跳过本次结算:', e.message);
+      break;
+    }
+    const rows = res.data || [];
+    out.push(...rows);
+    if (rows.length < SWEEP_LIMIT) break;
+  }
+  return out;
+}
+
+// 这条预约现在该不该结算？
+//   pending  → 过了**开始**时刻就该被拒绝（规则②）
+//   confirmed → 过了**结束**时刻就该被标记完成（规则③）
+// 过去的日期（date < 今天）一律结算 —— 那天的起止时刻都已经过去了。
+function shouldSettle(booking, cfg, now) {
+  if (!booking || !booking.date) return false;
+  if (booking.date < now.date) return true;      // 过去的日子，一律结算
+  if (booking.date > now.date) return false;     // 还没到，不动
+  const range = effectiveRange(cfg, booking.date, booking.slot, booking.slotName);
+  if (!range) return false;                      // 起止时刻认不得，宁可不结算也不误杀
+  const nowMin = now.hour * 60 + now.minute;
+  if (booking.status === 'pending') {
+    const startMin = toMinutes(range.start);
+    if (startMin === null) return false;
+    return nowMin >= startMin;
+  }
+  const endMin = toMinutes(range.end);
+  if (endMin === null) return false;
+  return nowMin >= endMin;
+}
+
+// 自动结算：待确认且过了开始时刻 → 拒绝；已确认且过了结束时刻 → 完成
 async function autoExpireOverdue() {
   const now = beijingNow();
-  let res;
-  try {
-    // 只按 status 单字段过滤（复合条件需要数据库索引），日期在内存里判定
-    res = await db.collection('bookings')
-      .where({ status: db.command.in(['pending', 'confirmed']) })
-      .limit(SWEEP_LIMIT)
-      .get();
-  } catch (e) {
-    console.warn('autoExpireOverdue 查询失败，跳过本次结算:', e.message);
-    return { expired: 0 };
-  }
+  const rows = await fetchSettleable();
 
-  // 结束时刻来自配置（单日覆盖优先），不是写死的整数小时
-const cfg = await readConfig();
+  // 结束/开始时刻来自配置（单日覆盖优先），不是写死的整数小时
+  const cfg = await readConfig();
 
-  // 先在内存里筛出真正过期的，省掉对不过期条目的写尝试
-  const overdueList = (res.data || []).filter((b) => {
-    if (!b || !b.date) return false;
-    if (b.date < now.date) return true;      // 过去的日子，一律结算
-    if (b.date > now.date) return false;     // 还没到，不动
-const end = effectiveEnd(cfg, b.date, b.slot);
-    const em = toMinutes(end);
-    if (em === null) return false;           // 结束时刻不认得，宁可不结算也不误杀
-    return now.hour * 60 + now.minute >= em;
-  });
-  if (overdueList.length === 0) return { expired: 0 };
+  // 先在内存里筛出真正该结算的，省掉对不该结算条目的写尝试
+  const overdueList = rows.filter((b) => shouldSettle(b, cfg, now));
+  if (overdueList.length === 0) return { expired: 0, rejected: 0, completed: 0 };
 
   // 与 adminUpdateBooking 保持一致的时段副作用：
   // 自动拒绝要释放时段占用，自动完成只打 done 标记。
@@ -307,9 +395,18 @@ const end = effectiveEnd(cfg, b.date, b.slot);
   const dates = Array.from(new Set(overdueList.map(b => b.date)));
   const slotDocs = await querySlotsByDate(dates);
 
+  // 先把每条预约的「结算目标」定下来再动手。目标状态必须在动手**之前**定：
+  // 状态一旦被改写，回头再拿 b.status 判断这条是「被拒绝」还是「被完成」就不准了
+  // （改写的是同一份文档对象）。后面的统计也用这份计划，不依赖文档有没有被改过。
+  const plan = overdueList.map((b) => ({
+    booking: b,
+    nextStatus: b.status === 'pending' ? 'rejected' : 'completed',
+  }));
+
   // 各条预约之间互不影响，并发执行（原实现是完全串行的）
-  const results = await Promise.all(overdueList.map(async (b) => {
-    const nextStatus = b.status === 'pending' ? 'rejected' : 'completed';
+  const results = await Promise.all(plan.map(async (item) => {
+    const b = item.booking;
+    const nextStatus = item.nextStatus;
     let updated = 0;
     try {
       // 条件更新：状态被别人（管理员/顾客）改过就跳过，避免覆盖
@@ -324,11 +421,18 @@ const end = effectiveEnd(cfg, b.date, b.slot);
     }
     if (updated === 0) return 0;
 
-    // 自动完成 → 提醒顾客评价（模板 D → 顾客）。
+    // 自动拒绝 → **不发通知**（刻意保留的现状，别顺手改）。
     //
-    // 与 adminUpdateBooking 里「标记完成」那条路径发的是**同一个模板**，两条路径互斥：
-    // 状态更新用的是带 status 条件的 CAS，updated===0 说明状态已被别人（化妆师/顾客）
-    // 改过，这条直接跳过 —— 所以一单最多发出去一条提醒，正好对上顾客下单时那 1 次授权。
+    // 「标记完成 → 提醒评价」有两条路径（化妆师手动点 / 定时结算），发的是同一个模板，
+    // 两条路径互斥：状态更新用的是带 status 条件的 CAS，updated===0 说明状态已被别人
+    // （化妆师/顾客）改过，这条直接跳过 —— 所以一单最多发出去一条提醒，
+    // 正好对上顾客下单时那 1 次授权。
+    //
+    // 而「自动拒绝」这条路**故意不发消息**：TPL_CUSTOMER_RESULT 只在
+    // adminUpdateBooking 里发。自动拒绝的语义（时段已开始、化妆师没来得及处理）
+    // 要不要告诉顾客属于产品决定，要改先确认文案，别自己加。
+    //
+    // 自动完成 → 提醒顾客评价（模板 D → 顾客）。
     //
     // 位置在 CAS 成功之后：不会出现「其实没完成却收到提醒」。
     // sendSubscribeMessage 永不抛，发不出去也不会影响结算结果。
@@ -367,11 +471,22 @@ const end = effectiveEnd(cfg, b.date, b.slot);
     return 1;
   }));
 
-  const expired = results.reduce((a, n) => a + n, 0);
-  if (expired) console.log(`autoExpireOverdue: 本次自动结算 ${expired} 条`);
-  return { expired };
+  const rejected = results.filter((n, i) => n === 1 && plan[i].nextStatus === 'rejected').length;
+  const completed = results.filter((n, i) => n === 1 && plan[i].nextStatus === 'completed').length;
+  const expired = rejected + completed;
+  if (expired) {
+    console.log(`autoExpireOverdue: 本次自动结算 ${expired} 条（拒绝 ${rejected} / 完成 ${completed}）`);
+  }
+  return { expired, rejected, completed };
 }
 
 exports.main = async () => {
-  return await autoExpireOverdue();
+  try {
+    return await autoExpireOverdue();
+  } catch (e) {
+    // 定时器里抛异常只会写一条云函数日志；这里补一条明确的错误日志，
+    // 免得「自动结算没跑」这件事又要靠猜。
+    console.error('autoExpireOverdue 结算失败:', e && (e.stack || e.message || e));
+    return { expired: 0, error: (e && e.message) || 'unknown error' };
+  }
 };
