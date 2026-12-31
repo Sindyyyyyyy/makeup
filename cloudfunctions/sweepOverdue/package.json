@@ -4,6 +4,10 @@
   "description": "定时结算过期预约（pending→rejected / confirmed→completed）并同步时段状态",
   "main": "index.js",
   "dependencies": {
-    "wx-server-sdk": "~2.6.3"
+    "wx-server-sdk": "~2.6.3",
+    "sax": "1.8.1"
+  },
+  "overrides": {
+    "sax": "1.8.1"
   }
 }

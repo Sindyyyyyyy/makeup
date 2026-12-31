@@ -567,7 +567,8 @@ slots: buildPartRows(null),
     }
 
     await this.loadProfile();
-    const missing = missingFields(this.data.info, { requirePhoto: true });
+    // 素颜照是选填的，不算缺项；其余必填项缺了才提示
+    const missing = missingFields(this.data.info);
     if (missing.length) {
       // missingFields() 返回的是中文字段名（与云函数 createBooking 的规则必须一致），
       // 显示时翻译成当前语言的标签。分隔符也按语言走：中文「、」英文「, 」。

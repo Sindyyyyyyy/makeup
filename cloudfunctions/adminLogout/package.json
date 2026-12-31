@@ -4,6 +4,10 @@
   "description": "撤销调用者自己的化妆师身份",
   "main": "index.js",
   "dependencies": {
-    "wx-server-sdk": "~2.6.3"
+    "wx-server-sdk": "~2.6.3",
+    "sax": "1.8.1"
+  },
+  "overrides": {
+    "sax": "1.8.1"
   }
 }

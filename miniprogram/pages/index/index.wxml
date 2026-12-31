@@ -177,7 +177,6 @@
   title="{{infoMode === 'confirm' ? L.index.confirmTitle : L.index.detailTitle}}"
   hint="{{infoHint}}"
   require-complete="{{infoMode === 'confirm'}}"
-  require-photo="{{infoMode === 'confirm'}}"
   show-style-refs="{{infoMode === 'confirm' || infoMode === 'view'}}"
   style-ref-seed="{{detailStyleRefs}}"
   submit-text="{{infoMode === 'confirm' ? L.index.confirmSubmit : L.index.saveSubmit}}"

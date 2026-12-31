@@ -159,12 +159,7 @@
   color: #B89C8A;
   margin-top: 8rpx;
 }
-.field-warn {
-  font-size: 22rpx;
-  color: #E08A9E;
-  margin-top: 12rpx;
-}
-/* 选填项的说明文字（比 .field-warn 淡，因为不是错误提示） */
+/* 选填项的说明文字（淡色，因为不是错误提示） */
 .form-hint {
   font-size: 22rpx;
   color: #B89C8A;

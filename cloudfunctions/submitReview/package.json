@@ -4,6 +4,10 @@
   "description": "顾客评价自己已完成的预约（可重复提交＝修改）",
   "main": "index.js",
   "dependencies": {
-    "wx-server-sdk": "~2.6.3"
+    "wx-server-sdk": "~2.6.3",
+    "sax": "1.8.1"
+  },
+  "overrides": {
+    "sax": "1.8.1"
   }
 }

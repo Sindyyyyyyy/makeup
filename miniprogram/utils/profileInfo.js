@@ -3,7 +3,6 @@
 // 这里是前端的唯一来源；云端那份在 cloudfunctions/createBooking/index.js，改动需同步。
 
 const MAX_PHOTOS = 5;
-const MIN_PHOTOS_FOR_BOOKING = 1;
 
 // 想画的妆容照片：属于**单次预约**，不属于个人资料。
 // 顾客每次想画的妆容大概率不同，所以每下一单都要重新传，图存 bookings 上。
@@ -41,9 +40,9 @@ function toForm(info, nickname) {
 }
 
 // 返回缺失项的字段名数组，空数组 = 完整
-// opts.requirePhoto：素颜照是否也算必填（预约时算，单纯填资料时不算）
-function missingFields(info, opts) {
-  const options = opts || {};
+// 素颜照**不在**必填项里：它是选填的，预约时不传也能提交。
+// （云函数 createBooking 的 missingProfileFields() 是同一份规则，改一处要改另一处）
+function missingFields(info) {
   const f = toForm(info);
   const missing = [];
   if (!f.nickname) missing.push('昵称');
@@ -56,12 +55,11 @@ function missingFields(info, opts) {
   if (!f.hasAllergy) missing.push('化妆品/发品过敏');
   // 条件必填：过敏选了“有”就得写清楚是什么
   if (f.hasAllergy === '有' && !f.allergyNote) missing.push('过敏说明');
-  if (options.requirePhoto && f.photos.length < MIN_PHOTOS_FOR_BOOKING) missing.push('素颜照');
   return missing;
 }
 
-function isComplete(info, opts) {
-  return missingFields(info, opts).length === 0;
+function isComplete(info) {
+  return missingFields(info).length === 0;
 }
 
 // 两份表单是否逐字段相同（含 photos 数组，按顺序比较）。
@@ -122,7 +120,6 @@ function clearFetched() {
 
 module.exports = {
   MAX_PHOTOS,
-  MIN_PHOTOS_FOR_BOOKING,
   MAX_STYLE_REF_PHOTOS,
   GENDER_OPTIONS,
   SKIN_OPTIONS,

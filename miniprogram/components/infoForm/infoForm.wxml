@@ -74,8 +74,9 @@
                bindinput="onFormInput" data-field="allergyNote" disabled="{{readonly}}" maxlength="100" />
       </view>
 
+      <!-- 素颜照：选填 -->
       <view class="form-row form-row-col">
-        <text class="form-label">{{L.info.photos}}{{requirePhoto && !readonly ? ' *' : ''}}{{L.info.photosOpen}}{{form.photos.length}}/{{maxPhotos}}{{L.info.photosClose}}</text>
+        <text class="form-label">{{L.info.photos}}{{L.info.photosOpen}}{{form.photos.length}}/{{maxPhotos}}{{L.info.photosClose}}</text>
         <view class="photo-grid">
           <view wx:for="{{form.photos}}" wx:key="*this" class="photo-item"
                 bindtap="onPreviewPhoto" data-idx="{{index}}">
@@ -87,9 +88,8 @@
             <text class="photo-add-text">{{form.photos.length}}/{{maxPhotos}}</text>
           </view>
         </view>
-        <view wx:if="{{requirePhoto && !readonly && form.photos.length === 0}}" class="field-warn">
-          {{L.info.photoRequired}}
-        </view>
+        <!-- 只在「确认个人信息」（预约前置确认）里提示：素颜照选填，不传也能下单 -->
+        <view wx:if="{{requireComplete && !readonly}}" class="form-hint">{{L.info.photosHint}}</view>
       </view>
 
       <!-- 想画的妆容照片（选填，最多 3 张）。

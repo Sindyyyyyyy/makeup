@@ -131,7 +131,7 @@ Two `userProfile` actions write the doc, and they must stay separate: `save` (av
 
 `adminGetUserProfile` has **three entry modes**: `bookingId` (dashboard booking cards — 后台首页预约卡片的「详细信息」), `date`+`slot` (课程表里的「详细信息」按钮), and `openid` (按顾客查资料，不带参考图). The `date`+`slot` mode exists purely to save 云函数调用次数 — 时段管理 only knows `booked: true`, and the customer's `_openid` lives solely in `bookings`, so a two-call client flow (adminGetBookings → adminGetUserProfile) becomes one call that resolves the booking server-side. It queries `.where({date})` only and filters `slot` in memory on purpose: a `date`+`slot` composite query may demand a new index. Nothing in the page prefetches bookings on modal open — opening the slot modal costs **zero** cloud calls, and the profile is fetched only when she taps 详细信息. The `bookingId` mode exists because 「想画的妆容照片」存**预约**上、不在顾客资料上 —— 要知道是哪一单才拿得到参考图；它顺带让 openid 可以从预约文档里反推（服务端自己写的数据，比客户端传的可靠）。
 
-**Booking is gated on a complete profile, and the rule lives in two places that must agree:** `miniprogram/utils/profileInfo.js` (`missingFields(info, {requirePhoto})`) for the client, and `missingProfileFields(nickname, info)` in `cloudfunctions/createBooking/index.js` for the server. Required: 昵称, 性别, 肤质, 大面积爆痘, 整容/医美, 化妆品/发品过敏, plus conditional 敏感性程度 (only when 肤质=敏感性) and 过敏说明 (only when 过敏=有). For booking, 素颜照 needs ≥ 1; on 个人中心 photos stay optional. Both sides take `nickname` + `info` as separate args — never pass the whole user doc to the field-level helpers, that mistake reads as "everything missing".
+**Booking is gated on a complete profile, and the rule lives in two places that must agree:** `miniprogram/utils/profileInfo.js` (`missingFields(info)`) for the client, and `missingProfileFields(nickname, info)` in `cloudfunctions/createBooking/index.js` for the server. Required: 昵称, 性别, 肤质, 大面积爆痘, 整容/医美, 化妆品/发品过敏, plus conditional 敏感性程度 (only when 肤质=敏感性) and 过敏说明 (only when 过敏=有). **素颜照是选填的** —— 预约时不上传也能提交（2026-12-31 改：此前客户端的 `requirePhoto` 与云函数各卡「至少 1 张」，两处已同时去掉，别再改回来）。Both sides take `nickname` + `info` as separate args — never pass the whole user doc to the field-level helpers, that mistake reads as "everything missing".
 
 Client-only enforcement would be worthless here, so `createBooking` re-checks server-side and returns `{code:'PROFILE_INCOMPLETE', missing}`; the page responds by reloading the profile and reopening the form so the gaps are visible.
 
@@ -416,6 +416,49 @@ Per-slot 妆造 options and prices are configured by the admin (后台首页课�
 
 **排障入口：云开发控制台 → 云函数 → 日志 → 搜 `subscribeMessage`。** 用户在公众平台改了模板是头号故障源（症状是通知全收不到但预约功能完全正常，且**永远不会暴露给用户**，只出现在日志里）：删模板 → `40037`；改字段名 → key 变了 → `47003`；加字段 → 没传 → `47004`（**整条发不出去**）；`code=43101` 则是额度用尽/没授权，业务正常不用改代码；`-501001` 是 config.json 权限没生效。DevTools 模拟器不弹真授权窗，控制台「云端测试」调 `subscribeMessage.send` 返回 `-501001` 是**预期的假阳性**（不带小程序云调用上下文）——端到端只能真机验证。
 
+### 云函数依赖冻结：sax 必须钉在 1.8.1（2026-12-31 线上事故）
+
+**症状**：客户端报 `errCode: -504002 functions execute fail | errMsg: 145 code exit unexpected`，
+调用约 2 秒后失败，函数日志里**没有业务报错**。这不是业务异常 —— 业务异常都被函数里的
+try/catch 捕获、以 `{success:false, message}` 返回，不会走到这个码。145 是**函数进程在
+加载阶段就崩了**（`require` 阶段就死，main 根本没跑）。
+
+**根因**（腾讯云开发官方公告 2026-12-18 11:36，<https://docs.cloudbase.net/changelog/announcement/sax-2-nodejs16-function-deploy-issue>）：
+
+```
+wx-server-sdk@2.6.3
+  └─ @cloudbase/node-sdk@2.9.1  (或 tcb-admin-node: "latest")
+       └─ xml2js@^0.4.19
+            └─ sax@">=0.6.0"      ← 没有主版本上限！
+                 └─ 2026-12-18 起解析到 sax@2.x
+```
+
+sax 2.x 声明 `engines.node >= 22`，且在**模块加载阶段**用了 Node 18+ 才有的全局
+`WritableStream`。本项目运行时是 **Nodejs16.13**（见 `uploadCloudFunction.sh`）→ 云端重装依赖后
+冷启动加载失败 → 退出码 145。**存量没重新装依赖的函数不受影响** —— 只有「重新部署且选了
+云端安装依赖」的那次才会中招。
+
+**三条硬规则**：
+
+1. **每个 `cloudfunctions/*/package.json` 必须同时有** `"dependencies": { "sax": "1.8.1" }`
+   **和** `"overrides": { "sax": "1.8.1" }`。直依赖是给老 npm 兜底（overrides 要 npm ≥ 8.3
+   才认），overrides 防的是「传递依赖里另有一份没被覆盖的 2.x」。**新增云函数时照抄这两行，
+   不要删。** 已实测：钉死后整棵依赖树 167 个包**没有一个**与 Node 16 不兼容。
+2. **运行时是 Nodejs16.13，已 EOL** —— 上面那个 pin 是它现在还活着的唯一原因。想升
+   Node 18/20/22 得**删函数重建**（SCF 不允许事后改 runtime）。**重建前先把控制台里的
+   `ADMIN_PASSWORD` / `TOKEN_SECRET` 环境变量抄下来** —— 这两个只在控制台配，代码里是硬编码
+   兜底值，丢了化妆师密码就变了。`sweepOverdue` 的定时触发器写在 `config.json` 里，
+   重新部署会恢复。
+3. **部署一律选「上传并部署：云端安装依赖」**。不装依赖的部署 = 线上没有 node_modules =
+   同样是 145 code exit unexpected（症状一模一样，别只盯着 sax 查）。
+
+**自查**：本地跑一次真实解析，确认 sax 落在 1.8.1（生成的 package-lock.json 看完删掉，别提交）：
+
+```bash
+cd cloudfunctions/createBooking && npm install --package-lock-only
+node -e "console.log(require('./package-lock.json').packages['node_modules/sax'].version)"  # 期望 1.8.1
+```
+
 ### Auth model
 
 - **Customers**: identity is the server-side `OPENID` only, via `cloud.getWXContext()` with a fallback to the `context` arg of `exports.main`. It is never accepted from `event`. Ownership is enforced server-side (`booking._openid !== openid`). The shared helper is copy-pasted into each function rather than shared — keep that convention.
@@ -436,3 +479,11 @@ Deploy one function during development (right-click the function dir in DevTools
 Run/preview: open the directory in WeChat DevTools (`project.config.json`, appid `wx66cb29bc53a16600`). The DevTools must be logged into a WeChat account or every function returns `NO_OPENID`. Use the `whoami` function to diagnose openid/context problems.
 
 After changing `miniprogram/app.js` env or any cloud function, redeploy the functions before testing — stale deployments are the usual cause of "worked locally, fails in DevTools".
+
+**部署后先验冷启动**：改过任何云函数的 `package.json`（尤其依赖）之后，第一次调用要确认
+不是 `145 code exit unexpected` —— 那是加载期崩溃，main 根本没跑，再点多少次都是同一个错。
+看「云开发控制台 → 云函数 → 日志」，有业务日志说明活过来了。
+
+**部署顺序**：先发依赖改动的函数（`createBooking` 等），再发调用它们的函数 —— 本项目都是
+客户端直调云函数，没有函数套函数，所以顺序其实无所谓，但**依赖改动的要第一个部署**，
+否则旧函数还在崩的时候看不出来。

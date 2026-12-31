@@ -368,7 +368,6 @@ function missingProfileFields(nickname, info) {
   if (!i.hasCosmeticSurgery) missing.push('整容/医美');
   if (!i.hasAllergy) missing.push('化妆品/发品过敏');
   if (i.hasAllergy === '有' && !i.allergyNote) missing.push('过敏说明');
-  if (!Array.isArray(i.photos) || i.photos.length < 1) missing.push('素颜照');
   return missing;
 }
 

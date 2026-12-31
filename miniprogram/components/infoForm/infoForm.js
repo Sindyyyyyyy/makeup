@@ -30,7 +30,6 @@ Component({
     submitText: { type: String, value: '保存' },
     // 是否要求“填完整”才能提交：预约前置确认用 true，单纯填资料用 false
     requireComplete: { type: Boolean, value: false },
-    requirePhoto: { type: Boolean, value: false },
     // 只读查看（化妆师后台看顾客资料）：不可编辑、无保存按钮
     readonly: { type: Boolean, value: false },
     // 「想画的妆容照片」上传区（选填，最多 3 张）。顾客端打开时打开。
@@ -252,7 +251,7 @@ Component({
       const lang = this.curLang();
       const form = this.data.form;
       if (this.data.requireComplete) {
-        const missing = missingFields(form, { requirePhoto: this.data.requirePhoto });
+        const missing = missingFields(form);
         if (missing.length) {
           // 缺项名是规范中文（前后端各有一份，规则必须一致），显示时才翻成英文
           this.setData({ missingTip: tIn(lang, 'common.missing') + listJoinIn(lang, missing) });
