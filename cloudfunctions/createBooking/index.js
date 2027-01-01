@@ -1,4 +1,5 @@
 const cloud = require('wx-server-sdk');
+const crypto = require('crypto');
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 
 const db = cloud.database();
@@ -240,6 +241,14 @@ const MSG = {
     styleGone: '所选妆造已不在该时段的开放列表中，请重新选择',
     styleRequired: '请选择要画的妆造',
     justBooked: (slot) => `该时段（${slot}）刚被预约，请刷新后重试`,
+    // 优惠券（预约时抵扣）
+    couponEmpty: '请选择优惠券',
+    couponNotFound: '优惠券码不存在',
+    couponNotMine: '这张优惠券不属于你，无法用于本次预约',
+    couponInactive: '这张优惠券已停用',
+    couponExpired: '这张优惠券已过期',
+    couponUsed: '这张优惠券已经被用掉了',
+    couponNoUse: '这一单没有可抵扣的金额',
     ok: '预约提交成功，等待化妆师确认',
     serverError: (e) => '服务器错误：' + e,
   },
@@ -261,6 +270,14 @@ const MSG = {
     styleGone: 'That style is no longer available — please choose another one',
     styleRequired: 'Please choose a makeup style',
     justBooked: (slot) => `This slot (${slot}) was just booked — please refresh and retry`,
+    // 优惠券（预约时抵扣）
+    couponEmpty: 'Please choose a coupon',
+    couponNotFound: 'Coupon code not found',
+    couponNotMine: 'This coupon belongs to someone else and cannot be used for this booking',
+    couponInactive: 'This coupon has been disabled',
+    couponExpired: 'This coupon has expired',
+    couponUsed: 'This coupon has already been used',
+    couponNoUse: 'There is nothing to discount on this booking',
     ok: 'Booking submitted — waiting for the artist to confirm',
     serverError: (e) => 'Server error: ' + e,
   },
@@ -415,8 +432,97 @@ function currentOpenid(context) {
   return (wxCtx && wxCtx.OPENID) || (context && context.OPENID) || null;
 }
 
+// ============ 优惠券（预约时抵扣）============
+// 券码归一化：与 adminCoupons 生成时用的 _id 是同一套规则（大写 + 去空白），
+// 所以顾客输的大小写不同也能对上，查询只是主键查找。
+function normalizeCouponCode(v) {
+  return String(v == null ? '' : v).trim().toUpperCase();
+}
+
+// 占用凭证：随机串。预约写库失败时用它精确回滚「这一笔占用」，
+// 不会把别人的占用也一起撤掉。
+function couponToken() {
+  return crypto.randomBytes(8).toString('hex');
+}
+
+// 校验并**原子占用**一张优惠券。
+// 返回 { id, code, discount, token } 或 { error: {...} }。
+// ⚠️ 抵扣金额**不超过本单价格本身**：200 元的券用在 168 元的妆造上只抵 168，
+//    实付 0，不会算出负数价格。
+async function claimCoupon(code, openid, price, msg) {
+  const id = normalizeCouponCode(code);
+  if (!id) return { error: { success: false, message: msg.couponEmpty } };
+
+  let doc = null;
+  try {
+    const r = await db.collection('coupons').doc(id).get();
+    doc = (r && r.data) || null;
+  } catch (e) {
+    const text = String((e && (e.errMsg || e.message)) || '');
+    if (text.includes('-502005') || text.includes('-502003') || /not exist/i.test(text)) {
+      return { error: { success: false, message: msg.couponNotFound } };
+    }
+    throw e;
+  }
+  if (!doc) return { error: { success: false, message: msg.couponNotFound } };
+  if (doc.active === false) return { error: { success: false, message: msg.couponInactive } };
+  // 「是不是她的券」**以 usedBy 为准**，不看 redeemed 字段 ——
+  // redeemed / spent 是后来才加的字段，老券文档上根本没有，
+  // 拿它判断会把「她的券」误判成「别人的券」（这正是线上报的那个错）。
+  // usedBy 从第一版起就一直写着，是唯一真相来源。
+  const owner = String(doc.usedBy || '');
+  if (!owner || owner !== openid) {
+    return { error: { success: false, message: msg.couponNotMine } };
+  }
+  if (doc.expireDate && doc.expireDate < todayStr(0)) {
+    return { error: { success: false, message: msg.couponExpired } };
+  }
+  if (doc.spent) return { error: { success: false, message: msg.couponUsed } };
+
+  const faceValue = Number(doc.amount) || 0;
+  const discount = Math.min(faceValue, Math.max(0, price));
+  if (discount <= 0) return { error: { success: false, message: msg.couponNoUse } };
+
+  // 老券可能没有 spent 字段（它是后来加的）→ 先补上再占用。
+  // 不补的话 where({spent:false}) 匹配不上这张券，会被误报成「已被使用」。
+  if (doc.spent === undefined) {
+    try {
+      await db.collection('coupons').doc(id).update({ data: { spent: false } });
+    } catch (e) {
+      console.warn('补写优惠券 spent 字段失败', id, e.message);
+    }
+  }
+
+  // 原子占用：条件里带 spent:false —— 同一张券不能被两单同时用掉
+  const token = couponToken();
+  const res = await db.collection('coupons').where({
+    _id: id,
+    spent: false,
+  }).update({
+    data: { spent: true, spentTime: db.serverDate(), spentToken: token, spentBooking: '' },
+  });
+  if (!res || !res.stats || res.stats.updated !== 1) {
+    return { error: { success: false, message: msg.couponUsed } };
+  }
+  return { id, code: doc.code || code, discount, token };
+}
+
+// 归还优惠券（预约没做成：顾客取消 / 化妆师拒绝 / 定时自动拒绝）。
+// 条件里带 spent:true —— 只归还「确实被用掉」的那一张。
+async function releaseCoupon(info) {
+  if (!info || !info.id) return;
+  try {
+    await db.collection('coupons').where({ _id: info.id, spent: true }).update({
+      data: { spent: false, spentTime: null, spentToken: '', spentBooking: '' },
+    });
+  } catch (e) {
+    console.warn('归还优惠券失败', info.id, e.message);
+  }
+}
+// ================================================================
+
 exports.main = async (event, context) => {
-  const { date, slot, name, skinType, remark, styleName, styleRefPhotos } = event;
+  const { date, slot, name, skinType, remark, styleName, styleRefPhotos, couponCode } = event;
   const lang = normalizeLang(event && event.lang);
   const msg = MSG[lang];
   const openid = currentOpenid(context);
@@ -553,6 +659,14 @@ exports.main = async (event, context) => {
       return { success: false, message: msg.styleRequired };
     }
 
+    // ---- 优惠券：校验 + 原子占用（在占用时段之前，占不到就把券还回去）----
+    let couponInfo = null;
+    if (normalizeCouponCode(couponCode)) {
+      const claim = await claimCoupon(couponCode, openid, finalPrice, msg);
+      if (claim.error) return claim.error;
+      couponInfo = claim;
+    }
+
     // 原子占用：条件更新（单文档更新本身是原子的），避免并发重复预约
     const claim = await db.collection('timeSlots').where({
       _id: slotDoc._id,
@@ -561,8 +675,13 @@ exports.main = async (event, context) => {
     }).update({ data: { [`windows.${slot}.booked`]: true, [`windows.${slot}.done`]: false } });
 
     if (claim.stats.updated !== 1) {
+      // 时段没抢到 → 这一单不成立，**先把占着的券还回去**
+      await releaseCoupon(couponInfo);
       return { success: false, message: msg.justBooked(slotRange) };
     }
+
+    // 抵扣金额：不超过本单价格本身（200 元的券用在 168 元的妆造上只抵 168）
+    const discount = couponInfo ? couponInfo.discount : 0;
 
     let createRes;
     try {
@@ -578,6 +697,11 @@ exports.main = async (event, context) => {
           remark: cleanRemark,
           styleName: finalStyleName,
           stylePrice: finalPrice,
+          // 实付：原价 - 抵扣（没券时与原价相同）
+          finalPrice: finalPrice - discount,
+          // 用了哪张券、抵了多少（没有券就是空/0）
+          couponCode: couponInfo ? couponInfo.code : '',
+          couponAmount: discount,
           // 想画的妆容照片（fileID 数组，最多 3 张，选填）
           styleRefPhotos: cleanStyleRefPhotos,
           status: 'pending',
@@ -586,11 +710,24 @@ exports.main = async (event, context) => {
         }
       });
     } catch (addErr) {
-      // 写入失败必须回滚占用，否则时段被永久锁死
+      // 写入失败必须回滚占用，否则时段被永久锁死；券也一样 —— 不还回去
+      // 顾客的券就白没了
       await db.collection('timeSlots').doc(slotDoc._id).update({
         data: { [`windows.${slot}.booked`]: false }
       });
+      await releaseCoupon(couponInfo);
       throw addErr;
+    }
+
+    // 把「这张券用在哪一单」记上去：预约取消/被拒时才能精确地还给她
+    if (couponInfo) {
+      try {
+        await db.collection('coupons').doc(couponInfo.id).update({
+          data: { spentBooking: createRes._id },
+        });
+      } catch (e) {
+        console.warn('记录优惠券对应的预约失败', couponInfo.id, e.message);
+      }
     }
 
     // 新预约提醒（模板 B → 化妆师）。

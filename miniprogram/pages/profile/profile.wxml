@@ -159,9 +159,9 @@
       </button>
     </view>
 
-    <!-- 排序：按金额 / 按到期时间 / 已过期。
-         第三颗「已过期」靠右对齐到最右边（margin-left:auto）——
-         过期券自动归到那一档，不混在前两档里 -->
+    <!-- 排序：按金额 / 按到期时间 / 已使用 / 已过期。
+         后两颗靠右（margin-left:auto 放在「已使用」上），「已使用」紧挨着「已过期」。
+         过期券自动归到「已过期」，用掉的归到「已使用」，都不混在前两档里 -->
     <view class="coupon-sorts">
       <view class="coupon-sort {{couponSort === 'amount' ? 'on' : ''}}" data-v="amount" bindtap="onCouponSort">
         {{L.coupon.sortByAmount}}
@@ -169,7 +169,10 @@
       <view class="coupon-sort {{couponSort === 'expire' ? 'on' : ''}}" data-v="expire" bindtap="onCouponSort">
         {{L.coupon.sortByExpiry}}
       </view>
-      <view class="coupon-sort right {{couponSort === 'expired' ? 'on' : ''}}" data-v="expired" bindtap="onCouponSort">
+      <view class="coupon-sort push-right {{couponSort === 'used' ? 'on' : ''}}" data-v="used" bindtap="onCouponSort">
+        {{L.coupon.sortUsed}}
+      </view>
+      <view class="coupon-sort {{couponSort === 'expired' ? 'on' : ''}}" data-v="expired" bindtap="onCouponSort">
         {{L.coupon.sortExpired}}
       </view>
     </view>
@@ -177,16 +180,17 @@
     <scroll-view scroll-y class="coupon-scroll">
       <view wx:if="{{couponLoading}}" class="coupon-empty">{{L.common.loading}}</view>
       <view wx:elif="{{coupons.length === 0}}" class="coupon-empty">
-        {{couponSort === 'expired' ? L.coupon.emptyExpired : L.coupon.empty}}
+        {{couponSort === 'expired' ? L.coupon.emptyExpired : (couponSort === 'used' ? L.coupon.emptyUsed : L.coupon.empty)}}
       </view>
 
-      <view wx:for="{{coupons}}" wx:key="_id" class="coupon-item {{item.expired ? 'is-expired' : ''}}">
+      <view wx:for="{{coupons}}" wx:key="_id"
+            class="coupon-item {{item.expired ? 'is-expired' : ''}} {{item.spent ? 'is-used' : ''}}">
         <view class="coupon-amount">¥{{item.amount}}</view>
         <view class="coupon-body">
           <view class="coupon-code">{{item.code}}</view>
           <view class="coupon-expire">{{item.expiryText}}</view>
         </view>
-        <view class="coupon-tag {{item.expired ? 'is-expired' : ''}}">{{item.statusText}}</view>
+        <view class="coupon-tag {{item.expired ? 'is-expired' : ''}} {{item.spent ? 'is-used' : ''}}">{{item.statusText}}</view>
       </view>
     </scroll-view>
 

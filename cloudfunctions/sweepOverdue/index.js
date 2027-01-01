@@ -376,6 +376,22 @@ function shouldSettle(booking, cfg, now) {
   return nowMin >= endMin;
 }
 
+// 预约没做成（自动拒绝）→ 把这一单占用的优惠券**还给顾客**。
+// 券是下单时占用在这一单上的：单没成立，券就该回到她手里，不能白收。
+// 条件里带 spent:true —— 只归还确实被用掉的那一张。
+async function releaseBookingCoupon(booking) {
+  if (!booking || !booking.couponCode) return;
+  const id = String(booking.couponCode).trim().toUpperCase();
+  if (!id) return;
+  try {
+    await db.collection('coupons').where({ _id: id, spent: true }).update({
+      data: { spent: false, spentTime: null, spentToken: '', spentBooking: '' },
+    });
+  } catch (err) {
+    console.warn('归还优惠券失败', id, err && err.message);
+  }
+}
+
 // 自动结算：待确认且过了开始时刻 → 拒绝；已确认且过了结束时刻 → 完成
 async function autoExpireOverdue() {
   const now = beijingNow();
@@ -467,6 +483,12 @@ async function autoExpireOverdue() {
       } catch (e) {
         console.warn('autoExpireOverdue 释放时段失败', b._id, e.message);
       }
+    }
+
+    // 自动拒绝 = 这一单没成立 → 把占用的优惠券还给顾客
+    // （自动完成是服务做过了，券照常消耗，不还）
+    if (nextStatus === 'rejected') {
+      await releaseBookingCoupon(b);
     }
     return 1;
   }));

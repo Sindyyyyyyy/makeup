@@ -391,6 +391,56 @@
   font-size: 28rpx;
   background: #FFF8FA;
 }
+/* picker 包在 view 里，样式跟 input 对齐 */
+.form-input.picker {
+  min-height: 34rpx;
+  line-height: 34rpx;
+}
+
+/* ============ 价格明细（用了券才显示）============ */
+.price-box {
+  background: #FFF8FA;
+  border: 2rpx solid #FFE0E8;
+  border-radius: 16rpx;
+  padding: 20rpx 24rpx;
+  margin-bottom: 24rpx;
+}
+.price-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 12rpx;
+}
+.price-row:last-child {
+  margin-bottom: 0;
+}
+.price-label {
+  font-size: 26rpx;
+  color: #8A7A80;
+}
+.price-value {
+  font-size: 28rpx;
+  color: #4A4A4A;
+}
+/* 抵扣：粉色的负数，看着像省了 */
+.price-cut {
+  color: #C95B7C;
+  font-weight: 600;
+}
+/* 实付：加粗分隔线，是这一单真正要付的钱 */
+.price-total {
+  padding-top: 12rpx;
+  border-top: 2rpx dashed #FFE0E8;
+}
+.price-final {
+  font-size: 34rpx;
+  font-weight: 700;
+  color: #C95B7C;
+}
+/* 预约卡片上「原价 · 优惠券抵扣」那一行 */
+.bd-cut {
+  color: #C95B7C;
+}
 /* 昵称：只读展示，取自个人中心 */
 .form-static {
   border: 2rpx dashed #FFE0E8;

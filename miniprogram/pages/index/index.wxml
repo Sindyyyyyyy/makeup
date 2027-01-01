@@ -81,7 +81,9 @@
         <text class="bd-status status-{{item.status}}">{{L.status[item.status]}}</text>
       </view>
       <view class="bd-info">{{L.index.labelNickname}}{{item.name || '—'}}</view>
-      <view wx:if="{{item.styleName}}" class="bd-info">{{L.index.labelStyle}}{{item.styleName}} · ¥{{item.stylePrice}}</view>
+      <view wx:if="{{item.styleName}}" class="bd-info">{{L.index.labelStyle}}{{item.styleName}} · ¥{{item.couponAmount ? item.finalPrice : item.stylePrice}}</view>
+      <!-- 用了券：再补一行原价与抵扣，让「实付」是怎么来的看得见 -->
+      <view wx:if="{{item.couponAmount}}" class="bd-info bd-cut">{{L.index.labelOriginal}}¥{{item.stylePrice}} · {{L.index.labelDiscount}}¥{{item.couponAmount}}</view>
       <view wx:if="{{item.remark}}" class="bd-note">{{L.index.labelRemark}}{{item.remark}}</view>
       <view wx:if="{{item.status === 'pending' || item.status === 'confirmed'}}" class="bd-actions">
         <!-- 「注意事项」放在「详细信息」左边：顾客下单后那一下没长按保存图，
@@ -125,6 +127,32 @@
           <text class="style-label">{{item.name}}</text>
           <text class="price-none">¥{{item.price}}</text>
         </view>
+      </view>
+    </view>
+
+    <!-- 优惠券：选一张，本单实付立刻变。
+         只有她真的还有能用的券才显示这一行（couponOptions[0] 是「不使用优惠券」）。 -->
+    <view wx:if="{{couponOptions.length > 1}}" class="form-row">
+      <text class="form-label">{{L.index.couponLabel}}</text>
+      <picker mode="selector" range="{{couponOptions}}" range-key="label" value="{{couponIndex}}"
+              bindchange="onCouponPick">
+        <view class="form-input picker">{{couponOptions[couponIndex].label}}</view>
+      </picker>
+    </view>
+
+    <!-- 价格明细：用了券才显示 —— 原价 / 抵扣 / 实付，一目了然 -->
+    <view wx:if="{{discount > 0}}" class="price-box">
+      <view class="price-row">
+        <text class="price-label">{{L.index.priceOriginal}}</text>
+        <text class="price-value">¥{{stylePrice}}</text>
+      </view>
+      <view class="price-row">
+        <text class="price-label">{{L.index.priceDiscount}}</text>
+        <text class="price-value price-cut">-¥{{discount}}</text>
+      </view>
+      <view class="price-row price-total">
+        <text class="price-label">{{L.index.priceFinal}}</text>
+        <text class="price-value price-final">¥{{finalPrice}}</text>
       </view>
     </view>
 

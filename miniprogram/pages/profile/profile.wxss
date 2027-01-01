@@ -286,8 +286,9 @@
   color: #C95B7C;
   font-weight: 500;
 }
-/* 第三颗「已过期」靠右对齐到最右边 */
-.coupon-sort.right {
+/* 「已使用」这颗把后面两颗一起推到最右边：
+   auto 的外边距只给它一个，所以「已过期」紧挨着它排在最右 */
+.coupon-sort.push-right {
   margin-left: auto;
 }
 
@@ -325,6 +326,16 @@
 .coupon-item.is-expired .coupon-code {
   color: #6B6B6B;
 }
+/* 已使用的券：一样变暗（它已经花掉了，和过期券一样不能再用） */
+.coupon-item.is-used {
+  opacity: 0.55;
+}
+.coupon-item.is-used .coupon-amount {
+  color: #8A7A80;
+}
+.coupon-item.is-used .coupon-code {
+  color: #6B6B6B;
+}
 .coupon-amount {
   flex-shrink: 0;
   min-width: 140rpx;
@@ -358,6 +369,10 @@
   color: #C95B7C;
 }
 .coupon-tag.is-expired {
+  background: #F5F5F5;
+  color: #999;
+}
+.coupon-tag.is-used {
   background: #F5F5F5;
   color: #999;
 }

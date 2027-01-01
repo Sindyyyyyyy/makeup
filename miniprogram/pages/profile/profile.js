@@ -11,14 +11,20 @@ const INFO_CACHE_KEY = 'user_info';
 // 数字在打开优惠券弹窗、兑换成功时更新（和化妆品到期角标一个路子）。
 const COUPON_COUNT_KEY = 'coupon_count';
 
-// 优惠券排序（三档；过期券在 applyCouponView 里已经被分到「已过期」那一桶，
-// 所以这里不用再管「过期的沉底」）：
+// 优惠券排序（四档；每一档在 applyCouponView 里已经分好桶，这里只管档内顺序）：
 //   按金额：面额大的在前；同面额按到期日近的在前
 //   按到期时间：快到期的前面；长期有效（无到期日）排最后
 //   已过期：最近过期的排前面（刚失效的更需要被看见）
+//   已使用：最近用掉的排前面（刚花掉的那张）
 function cmpCoupons(a, b, sort) {
   const ea = a.expireDate || '9999-12-31';   // 无到期日 = 排最后
   const eb = b.expireDate || '9999-12-31';
+  if (sort === 'used') {
+    // 最近用掉的排最前。spentMs 是「被用掉」的时间（毫秒），0 = 没有
+    if (a.spentMs !== b.spentMs) return b.spentMs - a.spentMs;
+    if (a.amount !== b.amount) return b.amount - a.amount;
+    return String(a._id).localeCompare(String(b._id));
+  }
   if (sort === 'expired') {
     // 这一桶里全是过期的：到期日**新的**在前 —— 也就是最近刚过期的排最前
     if (ea !== eb) return ea < eb ? 1 : -1;
@@ -85,7 +91,7 @@ Page({
     redeeming: false,
     couponRaw: [],       // 原始列表（云端返回的形状）
     coupons: [],         // 装饰 + 排序后的列表，模板只认这个
-    couponSort: 'amount',// 'amount' 按金额 | 'expire' 按到期时间 | 'expired' 已过期
+    couponSort: 'amount',// 'amount' 按金额 | 'expire' 按到期时间 | 'used' 已使用 | 'expired' 已过期
     couponCount: 0,      // 角标数字（读 storage 缓存）
     couponCountText: '',
     // 界面语言。'zh' | 'en'，以及整份文案字典 L（模板里写 {{L.profile.xxx}}）
@@ -228,8 +234,12 @@ Page({
         wx.showToast({ title: (r && r.message) || tIn(this.data.lang, 'coupon.loadFailed'), icon: 'none' });
         return;
       }
+      // 全部券都留着：能用的、用掉的、过期的分别进各自的档
       const raw = r.coupons || [];
-      wx.setStorageSync(COUPON_COUNT_KEY, raw.length);
+      const today = expiry.todayStr();
+      // 角标只数「**还能用**」的券 —— 用掉的、过期的不算
+      const usable = raw.filter(c => !c.spent && !(c.expireDate && c.expireDate < today)).length;
+      wx.setStorageSync(COUPON_COUNT_KEY, usable);
       this.setData({ couponRaw: raw }, () => this.applyCouponView());
       this.refreshCouponBadge();
     } catch (err) {
@@ -250,11 +260,23 @@ Page({
       amount: Number(c.amount) || 0,
       expireDate: c.expireDate || '',
       expired: !!(c.expireDate && c.expireDate < today),
+      spent: !!c.spent,
+      // 「已使用」那一档按它排序：最近用掉的排最前
+      spentMs: c.spentTime ? new Date(c.spentTime).getTime() : 0,
     }));
-    // **过期券自动归到「已过期」那一档**，不混在「按金额」「按到期时间」里。
-    // 那一档里的券整行变暗色（见 .coupon-item.is-expired）。
-    const onlyExpired = sort === 'expired';
-    const hit = decorated.filter(c => (onlyExpired ? c.expired : !c.expired));
+    // 三个桶：
+    //   按金额 / 按到期时间 → 还能用的券（没过期、没被用掉）
+    //   已使用 → 被用在某一单上的券
+    //   已过期 → 过期但还没被用掉的券
+    // 后两档的券都整行变暗色（见 .coupon-item.is-expired / .is-used）。
+    let hit;
+    if (sort === 'used') {
+      hit = decorated.filter(c => c.spent);
+    } else if (sort === 'expired') {
+      hit = decorated.filter(c => !c.spent && c.expired);
+    } else {
+      hit = decorated.filter(c => !c.spent && !c.expired);
+    }
     const sorted = hit.sort((a, b) => cmpCoupons(a, b, sort));
     const coupons = sorted.map(c => {
       const left = expiry.daysLeft(c.expireDate, today);
@@ -272,8 +294,11 @@ Page({
         amount: c.amount,
         expireDate: c.expireDate,
         expired: c.expired,
+        spent: c.spent,
         expiryText,
-        statusText: c.expired ? tIn(lang, 'coupon.expiredTag') : tIn(lang, 'coupon.valid'),
+        statusText: c.spent
+          ? tIn(lang, 'coupon.usedTag')
+          : (c.expired ? tIn(lang, 'coupon.expiredTag') : tIn(lang, 'coupon.valid')),
       };
     });
     this.setData({ coupons });
@@ -281,7 +306,7 @@ Page({
 
   onCouponSort(e) {
     const v = e.currentTarget.dataset.v;
-    if (v !== 'amount' && v !== 'expire' && v !== 'expired') return;
+    if (v !== 'amount' && v !== 'expire' && v !== 'expired' && v !== 'used') return;
     this.setData({ couponSort: v }, () => this.applyCouponView());
   },
 

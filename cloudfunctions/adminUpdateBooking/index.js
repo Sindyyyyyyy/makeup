@@ -145,6 +145,22 @@ async function sendSubscribeMessage(opts) {
   }
 }
 
+// 预约没做成（化妆师拒绝）→ 把这一单占用的优惠券**还给顾客**。
+// 券是下单时占用在这一单上的：单没成立，券就该回到她手里，不能白收。
+// 条件里带 spent:true —— 只归还确实被用掉的那一张。
+async function releaseBookingCoupon(booking) {
+  if (!booking || !booking.couponCode) return;
+  const id = String(booking.couponCode).trim().toUpperCase();
+  if (!id) return;
+  try {
+    await db.collection('coupons').where({ _id: id, spent: true }).update({
+      data: { spent: false, spentTime: null, spentToken: '', spentBooking: '' },
+    });
+  } catch (err) {
+    console.warn('归还优惠券失败', id, err && err.message);
+  }
+}
+
 // ================================================================
 
 exports.main = async (event) => {
@@ -207,6 +223,12 @@ exports.main = async (event) => {
           : { ...cur, done: true };
         await db.collection('timeSlots').doc(slotDoc._id).update({ data: { windows } });
       }
+    }
+
+    // 被拒绝 = 这一单没成立 → 把占用的优惠券还给顾客
+    // （「标记完成」是服务做过了，券照常消耗，不还）
+    if (rule.to === 'rejected') {
+      await releaseBookingCoupon(booking);
     }
 
     // 预约结果通知（模板 A → 顾客）：只有「确认」和「拒绝」要通知。

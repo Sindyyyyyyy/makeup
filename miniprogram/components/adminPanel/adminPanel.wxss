@@ -262,6 +262,10 @@
   color: #666;
   margin-top: 8rpx;
 }
+/* 「原价 · 优惠券抵扣」那一行 */
+.bd-cut {
+  color: #C95B7C;
+}
 .bd-note {
   font-size: 24rpx;
   color: #999;

@@ -9,6 +9,8 @@ const { emptyForm, toForm, missingFields, sameForm, sameList, fetchedAt, markFet
 const { currentMode, syncTabBar, setMode } = require('../../utils/role.js');
 const { TPL_CUSTOMER_RESULT, TPL_CUSTOMER_REVIEW, requestSubscribe } = require('../../utils/notify.js');
 const { getLang, getDict, t, listJoin } = require('../../utils/i18n.js');
+// 日期工具（todayStr）：判断券有没有过期用
+const expiry = require('../../utils/expiry.js');
 
 // 节流窗口：60 秒内不重复拉取同一批数据（云开发免费版每月仅 20 万次调用额度）
 const LOAD_TTL = 60 * 1000;
@@ -40,6 +42,14 @@ slots: buildPartRows(null),
     modalSlot: '',
     modalStyles: [],
     selectedStyle: -1,
+    // ============ 优惠券（预约时抵扣）============
+    // couponOptions[0] 永远是「不使用优惠券」，后面才是她能用的券
+    couponOptions: [],
+    couponIndex: 0,
+    // 本单价格：原价 / 抵扣 / 实付
+    stylePrice: 0,
+    discount: 0,
+    finalPrice: 0,
     // 与个人中心共用同一个昵称字段（users.nickname）
     nickname: '',
     // 预约前置的个人信息确认（infoMode: confirm=预约前确认, view=随时查看更新）
@@ -448,8 +458,67 @@ slots: buildPartRows(null),
       modalInfo: `${date} ${partName} ${time || ''}`.trim(),
       modalStyles: list,
       selectedStyle: list.length === 1 ? 0 : -1,
-    });
+      // 上一次选的券**不能带进这一单**：每次打开预约弹窗都从头开始
+      couponOptions: [],
+      couponIndex: 0,
+      stylePrice: 0,
+      discount: 0,
+      finalPrice: 0,
+    }, () => this.computePrice());
     this.loadProfile();
+    this.loadBookableCoupons();
+  },
+
+  // ============ 优惠券（预约时抵扣）============
+  // 打开预约弹窗时拉一次「我有哪些券」。
+  // **每次现拉，不缓存** —— 券刚过期、刚被用掉都要立刻看到；
+  // 缓存里的旧列表会让顾客挑到一张用不了的券，下单时才报错，体验很差。
+  // 一次预约多一次云调用，换来「券一定是最新的」，额度完全撑得住。
+  async loadBookableCoupons() {
+    try {
+      const res = await wx.cloud.callFunction({
+        name: 'coupons',
+        data: { action: 'list', lang: this.data.lang },
+      });
+      const r = res.result;
+      if (!r || !r.success) return;
+      const today = expiry.todayStr();
+      // 能用的券 = 没被用掉（spent）+ 没过期
+      const usable = (r.coupons || [])
+        .filter(c => !c.spent && !(c.expireDate && c.expireDate < today))
+        .sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
+      const options = [{
+        label: t('index.couponNone'),
+        code: '',
+        amount: 0,
+      }].concat(usable.map(c => ({
+        label: `¥${c.amount} · ${c.code}`,
+        code: c.code,
+        amount: Number(c.amount) || 0,
+      })));
+      this.setData({ couponOptions: options, couponIndex: 0 }, () => this.computePrice());
+    } catch (err) {
+      // 拉不到券不该挡住下单：没有券一样能约
+      console.warn('优惠券列表加载失败', err);
+    }
+  },
+
+  // 本单价格：原价 - 抵扣 = 实付。
+  // 抵扣**不超过原价**（200 元的券用在 168 元的妆造上只抵 168，实付 0）。
+  // 服务端会用同一套规则再算一遍，这里只是让她在下单前就看到数。
+  computePrice() {
+    const { modalStyles, selectedStyle, couponOptions, couponIndex } = this.data;
+    const style = selectedStyle >= 0 ? modalStyles[selectedStyle] : null;
+    const price = style ? (Number(style.price) || 0) : 0;
+    const coupon = couponOptions[couponIndex] || null;
+    const faceValue = coupon && coupon.code ? (Number(coupon.amount) || 0) : 0;
+    const discount = Math.min(faceValue, price);
+    this.setData({ stylePrice: price, discount, finalPrice: price - discount });
+  },
+
+  onCouponPick(e) {
+    const i = Number(e.detail.value);
+    this.setData({ couponIndex: isNaN(i) ? 0 : i }, () => this.computePrice());
   },
 
   closeModal() {
@@ -557,7 +626,8 @@ slots: buildPartRows(null),
   },
 
   onSelectStyle(e) {
-    this.setData({ selectedStyle: Number(e.currentTarget.dataset.idx) });
+    // 换了妆造 → 价格要跟着重算（券的抵扣是封顶的）
+    this.setData({ selectedStyle: Number(e.currentTarget.dataset.idx) }, () => this.computePrice());
   },
 
   // 第一步：不是直接下单，而是先弹个人信息表让顾客确认/补全
@@ -714,8 +784,11 @@ slots: buildPartRows(null),
   },
 
   async doCreateBooking(styleRefPhotos = []) {
-    const { nickname, modalDate, modalSlot, modalStyles, selectedStyle } = this.data;
+    const { nickname, modalDate, modalSlot, modalStyles, selectedStyle, couponOptions, couponIndex } = this.data;
     const style = selectedStyle >= 0 ? modalStyles[selectedStyle] : null;
+    // 选中的那张券（第一项是「不使用优惠券」，它的 code 是空的）
+    const coupon = couponOptions[couponIndex] || null;
+    const couponCode = coupon && coupon.code ? coupon.code : '';
 
     this.setData({ submitting: true });
     try {
@@ -728,11 +801,19 @@ slots: buildPartRows(null),
           styleName: style ? style.name : '',
           // 想画的妆容照片：跟着这一单存，不进个人资料
           styleRefPhotos: styleRefPhotos || [],
+          // 用了哪张券（空 = 不用券）。**抵扣金额由服务端算**，
+          // 客户端算的只用来在下单前给她看。
+          couponCode,
           lang: this.data.lang,
         },
       });
       if (res.result && res.result.success) {
         this.setData({ showModal: false });
+        // 券用掉了 → 个人中心的「N 张」角标减一（那个数字只读 storage 缓存）
+        if (couponCode) {
+          const n = Number(wx.getStorageSync('coupon_count')) || 0;
+          if (n > 0) wx.setStorageSync('coupon_count', n - 1);
+        }
         this.openNotice(true);
         this.loadAll();
       } else if (res.result && res.result.code === 'NO_OPENID') {

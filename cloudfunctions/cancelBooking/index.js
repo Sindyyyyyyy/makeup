@@ -172,6 +172,24 @@ async function findArtistOpenids() {
 }
 // ================================================================
 
+// 预约没做成（顾客取消）→ 把这一单占用的优惠券**还给她**。
+// 券是下单时占用在这一单上的：单没成立，券就该回到她手里，不能白收。
+// 条件里带 spent:true —— 只归还确实被用掉的那一张。
+// 券码取自预约文档（couponCode 是给人看的大小写混合那串，
+// 券的 _id 是它的大写归一化形式）。
+async function releaseBookingCoupon(booking) {
+  if (!booking || !booking.couponCode) return;
+  const id = String(booking.couponCode).trim().toUpperCase();
+  if (!id) return;
+  try {
+    await db.collection('coupons').where({ _id: id, spent: true }).update({
+      data: { spent: false, spentTime: null, spentToken: '', spentBooking: '' },
+    });
+  } catch (err) {
+    console.warn('归还优惠券失败', id, err && err.message);
+  }
+}
+
 exports.main = async (event, context) => {
   const { bookingId } = event;
   const lang = normalizeLang(event && event.lang);
@@ -226,6 +244,9 @@ exports.main = async (event, context) => {
     if (updateRes.stats.updated === 0) {
       return { success: false, message: msg.statusChanged };
     }
+
+    // 预约没做成 → 把占用的优惠券还给她
+    await releaseBookingCoupon(booking);
 
     // 释放时段（只针对该日期的那一条记录）
     const slotRes = await db.collection('timeSlots').where({ date: booking.date }).limit(1).get();

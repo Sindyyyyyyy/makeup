@@ -22,12 +22,6 @@ const db = cloud.database();
 const COLLECTION = 'coupons';
 
 const MAX_AMOUNT = 99999;
-// 后台列表一次最多回多少张未兑换的券。
-// 500 × 一条券文档（约 150 字节）≈ 75KB，远低于 1MB 响应上限；
-// 云函数内部的读取不计费，只有调用次数计费。
-// ⚠️ 这个上限**必须大于「待领取的券」的可能数量**，否则页面上的
-// 「待领取 N 张」会停在上限，化妆师会以为券少了。
-const MAX_LIST = 500;
 const CODE_LEN = 10;
 
 // ============ 管理令牌校验（与 adminLogin 签发逻辑保持一致）============
@@ -158,6 +152,28 @@ function toCouponDoc(doc) {
   };
 }
 
+// 云数据库单次 .get() 最多返回 100 条，list 在云函数内部翻页取完
+const PAGE_SIZE = 100;
+// 一次列表最多扫多少条券文档。集合很小（工作室手工发的券），
+// 扫完在内存里过滤「未兑换的」，函数内部的读不计费（只有调用次数计费）。
+const MAX_SCAN = 1000;
+
+// 取全部券文档（按 _id 稳定排序，只用单字段排序，不建复合索引）。
+async function listAllCoupons() {
+  const out = [];
+  for (let page = 0; page * PAGE_SIZE < MAX_SCAN; page += 1) {
+    const res = await db.collection(COLLECTION)
+      .orderBy('_id', 'asc')
+      .skip(page * PAGE_SIZE)
+      .limit(PAGE_SIZE)
+      .get();
+    const batch = res.data || [];
+    out.push(...batch);
+    if (batch.length < PAGE_SIZE) break;
+  }
+  return out;
+}
+
 exports.main = async (event) => {
   if (!verifyAdmin(event)) {
     return { success: false, message: '权限验证失败，请重新登录', code: 'UNAUTHORIZED' };
@@ -169,24 +185,21 @@ exports.main = async (event) => {
   try {
     // ===== 券列表 =====
     if (action === 'list') {
-      let res;
+      let all;
       try {
-        // **只列还没被兑换的券。** 券一旦被顾客领走，它就已经在人家手里了 ——
-        // 再摆在后台让化妆师看见、甚至去删，都是在动顾客的东西。
-        // 所以后台只留「还没发出去的券」，用掉的那张自己从列表里消失。
-        //
-        // 「未兑换」用布尔字段 redeemed === false 表达（不用空字符串哨兵，
-        // 原因见文件头的集合说明）。只按**单字段**查，不 orderBy 别的字段：
-        // where 之后再按另一个字段排序会要求建复合索引（索引得手工在控制台建），
-        // 所以排序在内存里做。
-        res = await db.collection(COLLECTION).where({ redeemed: false }).limit(MAX_LIST).get();
+        all = await listAllCoupons();
       } catch (err) {
         if (isCollectionMissing(err)) throw new Error(COLLECTION_MISSING_MSG);
         throw err;
       }
-      const coupons = (res.data || [])
+      const coupons = all
         // 已停用的（删除时先停用再删，删失败的那一张）也不该出现在列表里
         .filter((d) => d && d.active !== false)
+        // **未兑换**以 usedBy 为准，不查 redeemed:false ——
+        // redeemed 是后来才加的字段，老券文档上没有它，
+        // 按 redeemed:false 查会把老券整批查丢（她的券会凭空消失）。
+        // 所以这里扫一遍再在内存里过滤：集合很小，函数内部读不计费。
+        .filter((d) => !(d.redeemed || d.usedBy))
         // 新生成的排在前面。createTime 是 db.serverDate()，回包是 Date 对象
         .sort((a, b) => createMs(b) - createMs(a))
         .map(toCouponDoc);
@@ -231,12 +244,14 @@ exports.main = async (event) => {
 
       // redeemed 一定要写 false（而不是不写）：顾客端兑换时用
       // where({redeemed: false}) 做原子占用，字段不存在就永远匹配不上，券会被锁死。
+      // spent 同理：它表示「这张券已经被用在一单上」，预约时按它做原子占用。
       const doc = {
         code,
         amount: parsed.amount,
         expireDate: exp.expireDate,
         active: true,
         redeemed: false,
+        spent: false,
         usedBy: '',
         usedTime: null,
         createTime: db.serverDate(),
@@ -265,8 +280,21 @@ exports.main = async (event) => {
       } catch (e) {
         return { success: false, message: '优惠券不存在' };
       }
-      if (doc.redeemed) {
+      // 「已被兑换」以 usedBy 为准（老券文档上没有 redeemed 字段）
+      if (doc.redeemed || doc.usedBy) {
         return { success: false, code: 'REDEEMED', message: '这张券已被兑换，不能删除' };
+      }
+
+      // 老券可能没有 redeemed 字段（后来才加的）→ 先补上，
+      // 否则下面 where({redeemed:false}) 匹配不上，会被误报成「刚被兑换」。
+      if (doc.redeemed === undefined) {
+        try {
+          await db.collection(COLLECTION).doc(couponId).update({
+            data: { redeemed: false, spent: false },
+          });
+        } catch (e) {
+          console.warn('补写优惠券字段失败', couponId, e.message);
+        }
       }
 
       // 先原子地「停用」它：条件里带 redeemed:false，读和写之间如果被顾客领走了，

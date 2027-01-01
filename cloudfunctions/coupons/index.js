@@ -100,8 +100,14 @@ function toCouponDoc(doc) {
     code: d.code || d._id || '',
     amount: Number(d.amount) || 0,
     expireDate: d.expireDate || '',
-    redeemed: !!d.redeemed,
+    // redeemed 以 **usedBy** 为准：老券文档上没有 redeemed 字段（那时是拿 usedBy
+    // 推出来的），只看 redeemed 会把「已兑换」的老券说成「没兑换」
+    redeemed: !!(d.redeemed || d.usedBy),
+    // spent = 这张券已经被用掉（用在哪一单上了）。预约时只有 spent === false 的券能用
+    spent: !!d.spent,
     usedTime: d.usedTime || null,
+    // 券是什么时候被用掉的（「已使用」那一档按它排序：最近用掉的排最前）
+    spentTime: d.spentTime || null,
   };
 }
 
@@ -165,7 +171,9 @@ exports.main = async (event, context) => {
       if (doc.expireDate && doc.expireDate < beijingToday()) {
         return { success: false, message: msg.expired };
       }
-      if (doc.redeemed) {
+      // 「有没有被领走」以 **usedBy** 为准（老券文档上没有 redeemed 字段，
+      // 只看 redeemed 会把已领走的老券当成还能领的）
+      if (doc.redeemed || doc.usedBy) {
         // 自己的券重复兑换 → 说清楚；别人的券 → 说「已被使用」，不泄露是谁的
         return {
           success: false,
@@ -174,15 +182,31 @@ exports.main = async (event, context) => {
         };
       }
 
+      // 老券可能没有 redeemed / spent 这两个字段（它们是后来才加的）。
+      // 缺字段的话 where({redeemed:false}) 永远匹配不上 → 券会被判成「已被使用」。
+      // 先补齐再做原子占用。
+      const patch = {};
+      if (doc.redeemed === undefined) patch.redeemed = false;
+      if (doc.spent === undefined) patch.spent = false;
+      if (Object.keys(patch).length) {
+        try {
+          await db.collection(COLLECTION).doc(id).update({ data: patch });
+        } catch (e) {
+          console.warn('补写优惠券字段失败', id, e.message);
+        }
+      }
+
       // 原子占用：条件里带上 redeemed:false，两个人同时兑换同一个码只有一个能成功。
       // 不能「先查后写」——两个请求会都查到未兑换，然后都写进去。
       // （条件只用 _id + redeemed 两个字段，跟 adminCosmetics 的扣减一个写法，
       //   不用 where + orderBy 那种可能要新建复合索引的组合。）
+      // 顺带把 spent 写成 false：券刚领到手时肯定还没被用掉，
+      // 这个字段必须**存在**，否则预约时 where({spent:false}) 匹配不上，券会锁死。
       const res = await db.collection(COLLECTION).where({
         _id: id,
         redeemed: false,
       }).update({
-        data: { redeemed: true, usedBy: openid, usedTime: db.serverDate() },
+        data: { redeemed: true, usedBy: openid, usedTime: db.serverDate(), spent: false },
       });
       if (!res || !res.stats || res.stats.updated !== 1) {
         return { success: false, code: 'USED', message: msg.used };

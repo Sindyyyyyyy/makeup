@@ -91,10 +91,10 @@ There is no custom component other than `components/infoForm`, `components/admin
 ### Cloud database collections
 
 - `timeSlots` — one doc per `date` (`YYYY-MM-DD`), shape `{ date, windows: { '<时间范围id>': { open, booked, done, styles? } } }` where `styles` is a list of `{ name, price }` (the 妆造 options offered for that range). 文档里**不存时间**——时间在配置文档里（见「时间段是数据」一节）。Created lazily by `adminSetTimeSlot` (ranges without an entry are closed). 旧文档是平铺的 `{date, morning:{…}}`，读取时自动并进 `windows`（旧时段名直接当 id 用 → 旧预约仍然对得上）。**另有一篇 `_id='slot_times'` 的配置文档**（时间范围的起止时间）——它没有 `date` 字段，所以按日期查时段表的所有查询都不会命中它；`adminListSlots` 不带日期区间时会把没有 `date` 的文档滤掉。
-- `bookings` — one doc per appointment: `_openid`, `date`, `slot`, `slotName`, `name`, `skinType`, `remark`, `styleName`, `stylePrice`, `styleRefPhotos`, `status`, `createTime`, `updateTime`. `styleRefPhotos` 是「想画的妆容照片」（见「想画的妆容照片」一节），选填。`review` 是顾客对这一单的评价 `{ content, rating, createTime, updateTime }`（见「顾客评价」一节），只有「已完成」的单才有。`rating` 是可选的星级（1~5），没打分的评价**没有**这个字段。
+- `bookings` — one doc per appointment: `_openid`, `date`, `slot`, `slotName`, `name`, `skinType`, `remark`, `styleName`, `stylePrice`, `finalPrice`（实付 = 原价 - 抵扣）, `couponCode`（用了哪张券，没有就是空串）, `couponAmount`（**实际抵扣**了多少）, `styleRefPhotos`, `status`, `createTime`, `updateTime`. `styleRefPhotos` 是「想画的妆容照片」（见「想画的妆容照片」一节），选填。`review` 是顾客对这一单的评价 `{ content, rating, createTime, updateTime }`（见「顾客评价」一节），只有「已完成」的单才有。`rating` 是可选的星级（1~5），没打分的评价**没有**这个字段。
 - `users` — one doc per customer, keyed by `doc(openid)`: `_openid`, `avatarUrl`, `nickname`, `info`, `updateTime`, and the server-owned `admin` / `adminUpdateTime` (see 免密登录 below). `info` is the 个人信息表 written by `pages/profile`: `gender`, `skinType`, `sensitiveLevel`, `hasAcne`, `hasCosmeticSurgery`, `hasAllergy`, `allergyNote`, `photos` (array of cloud-storage fileIDs, ≤ 5). Two fields are conditional and the server enforces it, not just the UI: `sensitiveLevel` is kept only while `skinType === '敏感性'`, and `allergyNote` only while `hasAllergy === '有'` — a stale free-text value is dropped whenever its parent toggle turns off. **`admin` must never enter any whitelist patch or the `get` response — it is written only by `adminLogin`/`adminLogout`.** **This collection must be created manually in the cloud console** (permission: 仅创建者可读写) — the function turns the resulting `-502005` into a readable message but cannot create it itself. Without it, passwordless re-mint always fails and the artist re-enters the password every time.
 - `noticeImages` — 化妆注意事项图片，一文档一张图：`lang`（`zh` / `en`，中英文各一组）、`fileID`（云存储 `notice/` 目录）、`sort`、`createTime`、`updateTime`。每种语言最多 5 张（服务端硬限制）。集合里还有一篇 `_id='meta'` 的标记文档（**没有 `lang` 字段**，所以任何按 `lang` 过滤的查询都命中不到它）：它的作用是标记「这个集合被化妆师管理过」——一旦存在，`getNoticeImage` 就不再回退旧图。详见「注意事项图（可多张、可自维护）」一节。**首次写入时云数据库会隐式创建集合**；万一环境关掉了自动创建，函数会把 `-502005` 翻译成「去控制台新建集合 noticeImages」的提示。
-- `coupons` — 一张券码一条文档：`_id`（**归一化大写后的券码**，主键）、`code`（原始大小写混合的券码，给人看）、`amount`（面额，元）、`expireDate`（`YYYY-MM-DD`，`''` = 长期有效）、`active`、`redeemed`（**是否已被兑换**，布尔）、`usedBy`（兑换者 openid，仅在已兑换时有意义）、`usedTime`、`createTime`。**一张券只能被兑换一次**，所以「谁拿到了哪张券」不用第二个集合 —— 顾客的券 = `usedBy` 等于自己 openid 的那些文档。详见「优惠券」一节。
+- `coupons` — 一张券码一条文档：`_id`（**归一化大写后的券码**，主键）、`code`（原始大小写混合的券码，给人看）、`amount`（面额，元）、`expireDate`（`YYYY-MM-DD`，`''` = 长期有效）、`active`、`redeemed`（**是否已被兑换**，布尔）、`usedBy`（兑换者 openid，仅在已兑换时有意义）、`usedTime`、`spent`（**是否已被用在一单上**，布尔）、`spentBooking`（用在哪一单）、`spentTime`、`spentToken`（占用凭证，回滚用）、`createTime`。**一张券只能被兑换一次**，所以「谁拿到了哪张券」不用第二个集合 —— 顾客的券 = `usedBy` 等于自己 openid 的那些文档。详见「优惠券」一节。
 
 ### Customer profile (头像/昵称/个人信息表)
 
@@ -317,13 +317,26 @@ Per-slot 妆造 options and prices are configured by the admin (后台首页课�
 - **一张券只能兑换一次**：兑换用 `where({_id, redeemed:false}).update()` 做**原子占用**（不能「先查后写」—— 两个请求会都查到未兑换，然后都写进去），`stats.updated !== 1` 就是被别人抢先了。**「未兑换」用布尔字段 `redeemed` 表达，不用「`usedBy === ''`」这种空字符串哨兵** —— 空字符串等值匹配不在云数据库的文档承诺范围内，拿它当查询条件一旦不匹配就是「券全都不见了」的静默故障；布尔等值匹配是标准行为。`redeemed` 字段一定要写（`false`），缺字段同样匹配不上，券会被永久锁死。
 - **openid 绝不回客户端**：顾客端和后台拿到的都只有一个 `redeemed` 布尔值；别人的券被兑换时只说「已被使用」，不说是谁的。自己的券重复兑换单独报 `ALREADY_MINE`。
 - **顾客端弹窗做在 `pages/profile` 里**（不进 `components/`）：这个项目只有 `infoForm` / `adminPanel` / `scheduleGrid` 三个组件，不随便加第四个。顶部是券码输入框 + 兑换按钮，下面是排序切换 + 券列表。入口在「个人信息」入口**下面**，仅顾客视图可见（`wx:if="{{!isAdmin}}"`）；化妆师那边是另一个入口「优惠券管理」。
-- **排序纯本地算，三档**：`按金额` = 面额大→小；`按到期时间` = 快到期→远期，长期有效（无到期日）排最后；**`已过期`** = 过期券自动归到这一档（最近刚过期的排最前），这一档里的券**整行变暗色**（`opacity` 压暗 + 面额从粉改成灰）。过期券**不混在前两档里** —— 分类在 `applyCouponView` 里按 `expired` 过滤，排序比较函数只管档内顺序。第三颗按钮靠右对齐到最右边（`margin-left:auto`）。点排序按钮**一次云调用都不发**。
+- **排序纯本地算，四档**：`按金额` = 面额大→小；`按到期时间` = 快到期→远期，长期有效（无到期日）排最后；**`已使用`** = 被用在某一单上的券（最近用掉的排最前）；**`已过期`** = 过期但还没被用掉的券（最近刚过期的排最前）。过期券**自动归到「已过期」**，用掉的**自动归到「已使用」**，都不混在前两档里 —— 分类在 `applyCouponView` 里按 `expired` / `spent` 过滤，排序比较函数只管档内顺序。后两颗按钮靠右（`margin-left:auto` 放在「已使用」上，「已过期」紧挨着它），前两档的券整行不暗，后两档的券**整行变暗色**（`opacity` 压暗 + 面额从粉改成灰）。点排序按钮**一次云调用都不发**。
 - **券列表刻意不缓存**：券刚兑换、刚过期都要立刻看到（和注意事项图列表一个道理）。打开弹窗现拉一次（`coupons{action:'list'}`），兑换成功后**就地插入本地列表**，省掉一次重拉（一次兑换从 2 次调用降到 1 次）。
 - **角标数字只读 storage 缓存**（`coupon_count`），和化妆品到期角标一个路子 —— 不为这个数字发云调用；数字在打开弹窗、兑换成功时更新。
 - **后台只列「还没发出去」的券**：已被兑换的券**直接从后台消失** —— 它已经在顾客手里，再显示、再让化妆师去删，都是在动顾客的东西。所以 `adminCoupons{action:'list'}` 只返回 `redeemed === false` 的券（单字段查 + 内存排序，不建复合索引），页面顶上的「待领取 N 张」数的就是这些。**删除也只对未兑换的券开放**：`delete` 先原子地「停用」它（`where({_id, redeemed:false}).update({active:false})` —— 读和写之间被顾客领走就更新不到，于是走不到真正的删除），已被兑换的券一律拒删（`code:'REDEEMED'`）。
+- **券文档的字段是分批加的，老券文档上可能缺字段**：`redeemed` / `spent` 是后来才加的，第一版生成的券文档上只有 `usedBy`（那时「是否已兑换」是拿 `usedBy` 推出来的）。三条纪律：① **判断归属、是否已兑换一律以 `usedBy` 为准**，不看 `redeemed` —— 老券上没有那个字段，看它会把「她的券」判成「别人的券」；② **任何 `where({redeemed:false})` / `where({spent:false})` 的原子占用之前，先把缺失的字段补齐** —— 缺字段的文档永远匹配不上，会被误报成「已被使用」；③ **后台列表不要用 `where({redeemed:false})` 查** —— 老券会被整批查丢（她的券凭空消失），改成扫一遍 + 内存过滤。
 - **文案参与翻译**（`i18n.js` 的 `coupon.*`，zh/en 都要有，en 缺词会静默回退中文）；**后台那一侧保持中文**（和化妆品 / 注意事项管理一致）。
 - **后台页** `pages/adminCoupons`：顶部「待领取 N 张」概览（列表里每张都是还没发出去的券）、默认到期日 = 今天 + 一年（可改，或切「长期有效」）、生成后高亮新券码 + 一键复制、列表每行「复制 / 删除」、删除要先弹窗确认（确认文案写的是「这串码作废了，顾客再也兑换不了」）。页面开了下拉刷新 —— 顾客领走一张之后下拉一下，列表就少一张。
 - **部署**：两个新云函数都要「上传并部署：云端安装依赖」（`package.json` 里 `sax` 必须钉 `1.8.1`，见「云函数依赖冻结」一节）。`coupons` 集合由后台第一次生成券时隐式创建；万一环境关了自动创建，函数会把 `-502005` 翻译成「去控制台新建集合 coupons」。
+
+### 优惠券在预约里抵扣（券 → 订单）
+
+顾客在预约弹窗里选一张券，本单立刻显示 **原价 / 抵扣 / 实付**（例：168 元的妆造 + 10 元券 → 抵扣 10、实付 158），并把券码交给服务端，**抵扣金额由服务端算**（客户端算的只用来在下单前给她看）。
+
+- **抵扣封顶在原价**：200 元的券用在 168 元的妆造上只抵 168，实付 0，绝不出现负数价格。客户端（`computePrice`）和云端（`claimCoupon`）是同一套规则。
+- **服务端是权威**：`createBooking` 收 `couponCode`，校验 ①券存在 ②`active` ③**是她的券**（`redeemed === true` 且 `usedBy === openid`）④没过期 ⑤没被用掉（`spent !== true`），然后**原子占用**（`where({_id, spent:false}).update()`）—— 同一张券不能被两单同时用掉。任一条不满足就带一句人话报错（不是你的 / 已过期 / 已被使用 / 不存在）。
+- **占用与回滚**：券先占用、再占用时段、最后写预约。**写预约失败 → 券和时段占用一起回滚**；时段没抢到 → 券也还回去。回滚靠 `spentToken`（随机串）精确定位，不会撤掉别人的占用。券上还记 `spentBooking`（用在哪一单）。
+- **单没做成，券要还给她**：顾客取消（`cancelBooking`）、化妆师拒绝（`adminUpdateBooking` 的 reject）、定时自动拒绝（`sweepOverdue`）三条路都会把券 `spent` 置回 false（条件 `where({_id, spent:true})`）。「标记完成」是服务做过了，券照常消耗、不还。
+- **用掉的券进「已使用」那一档**（客户端按 `spent` 分桶），历史留在那一单的抵扣明细上。个人中心的「N 张」角标只数**还能用**的券（用掉的、过期的不算），下单成功后自动减一。
+- **预约弹窗里能选的券** = 她领了、没过期、没被用掉的，面额大的排前面；一张都没有时整行不显示（不给她一个空 picker）。**每次打开预约弹窗现拉一次券列表**，不缓存 —— 券刚过期、刚被用掉都要立刻看到（一次预约多一次云调用，额度撑得住）。
+- **卡片上的显示**：顾客端与后台都显示 **实付**（`finalPrice`），并在下一行补「原价 ¥168 · 优惠券抵扣 ¥10」，让「实付是怎么来的」看得见；化妆师照着实付收钱。
 
 ### 注意事项图（可多张、可自维护）
 

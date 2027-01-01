@@ -94,7 +94,9 @@
           <text class="bd-status status-{{item.status}}">{{statusText[item.status]}}</text>
         </view>
         <view class="bd-info">昵称：{{item.name || '—'}}</view>
-        <view wx:if="{{item.styleName}}" class="bd-info">妆造：{{item.styleName}} · ¥{{item.stylePrice}}</view>
+        <view wx:if="{{item.styleName}}" class="bd-info">妆造：{{item.styleName}} · ¥{{item.couponAmount ? item.finalPrice : item.stylePrice}}</view>
+        <!-- 顾客用了券：把原价与抵扣都摆出来，化妆师照着实付收钱 -->
+        <view wx:if="{{item.couponAmount}}" class="bd-info bd-cut">原价 ¥{{item.stylePrice}} · 优惠券抵扣 ¥{{item.couponAmount}}</view>
         <view wx:if="{{item.remark}}" class="bd-note">备注：{{item.remark}}</view>
         <view class="bd-time">下单时间：{{item.createdAtText}}</view>
 
