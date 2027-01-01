@@ -11,6 +11,41 @@
   </view>
 
   <block wx:else>
+    <!-- 评价送券：开关 + 统一面额 + 有效期。
+         规则：顾客**首次评价**某一单时送一张券（改评价不送）；
+         只有功能开启期间化妆的订单才送，关掉之后老的评价也不补送。 -->
+    <view class="form-card policy-card">
+      <view class="form-title">评价送券</view>
+
+      <view class="policy-row">
+        <text class="field-label">顾客第一次评价后送一张券</text>
+        <view class="toggle {{policy.enabled ? 'on' : ''}}" bindtap="togglePolicy">
+          {{policy.enabled ? '已开启' : '已关闭'}}
+        </view>
+      </view>
+
+      <view class="field-row">
+        <view class="field half">
+          <text class="field-label">面额（元）</text>
+          <input class="form-input" type="digit" value="{{policy.amount}}"
+                 data-k="amount" bindinput="onPolicyInput" />
+        </view>
+        <view class="field half">
+          <text class="field-label">有效期（天）</text>
+          <input class="form-input" type="number" value="{{policy.days}}"
+                 data-k="days" bindinput="onPolicyInput" />
+        </view>
+      </view>
+
+      <view class="form-hint">开启后，顾客首次评价某一单就会收到一张 {{policy.amount}} 元券（改评价不送）。只有功能开启期间化妆的订单才送券；关掉之后，之前没评价的老订单再来评价也不补送。</view>
+
+      <view class="form-btns">
+        <button class="btn-primary" bindtap="savePolicy" loading="{{policySaving}}" disabled="{{policySaving}}">保存设置</button>
+      </view>
+
+      <view class="policy-stat">已送出 {{grantedCount}} 张评价奖励券</view>
+    </view>
+
     <!-- 待领取概览。列表里只有**还没被兑换**的券，顾客领走的那张自己会消失 -->
     <view class="summary">
       <view class="sum-main">

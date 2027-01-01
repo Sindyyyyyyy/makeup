@@ -945,10 +945,24 @@ slots: buildPartRows(null),
             b._id === bookingId ? { ...b, review: { content, rating }, hasReview: true } : b
           )),
         });
-        wx.showToast({
-          title: isUpdate ? t('index.reviewUpdated') : t('index.reviewSubmitted'),
-          icon: 'success',
-        });
+        // 评价送券：服务端发了券就把券码告诉她（toast 会截断，用弹窗）
+        const reward = res.result.reward;
+        if (reward && reward.amount) {
+          // 个人中心的「N 张」角标 +1（那个数字只读 storage 缓存）
+          const n = Number(wx.getStorageSync('coupon_count')) || 0;
+          wx.setStorageSync('coupon_count', n + 1);
+          wx.showModal({
+            title: t('index.reviewRewardTitle'),
+            content: t('index.reviewRewardContent', { amount: reward.amount, code: reward.code }),
+            showCancel: false,
+            confirmText: t('common.ok'),
+          });
+        } else {
+          wx.showToast({
+            title: isUpdate ? t('index.reviewUpdated') : t('index.reviewSubmitted'),
+            icon: 'success',
+          });
+        }
       } else {
         // 服务端的拒绝理由（不是本人的单 / 不是已完成）直接透出来
         wx.showToast({

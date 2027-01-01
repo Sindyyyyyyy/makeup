@@ -38,6 +38,11 @@ Page({
 
     list: [],        // 券列表（**只有还没被兑换的券**，已装饰：过期标记、到期说明）
     pendingCount: 0, // 待领取的券数（列表长度）
+    grantedCount: 0, // 已经送出去多少张评价奖励券（统计用）
+
+    // 评价送券策略：开关 + 统一面额 + 有效期（天数）
+    policy: { enabled: false, amount: 10, days: 30 },
+    policySaving: false,
     form: emptyForm(),
     noExpiry: false, // 长期有效：勾上就不带到期日
     today: '',       // <picker mode="date"> 的可选起点
@@ -56,6 +61,7 @@ Page({
       // 默认一年后到期，顾客端「按到期时间排序」才有意义
       'form.expireDate': expiry.addMonths(today, 12),
     });
+    this.loadPolicy();
   },
 
   onShow() {
@@ -77,6 +83,66 @@ Page({
     wx.navigateBack();
   },
 
+  // ============ 评价送券策略 ============
+  // 读设置：开关 + 统一面额 + 有效期
+  async loadPolicy() {
+    if (!this.data.isAdmin) return;
+    try {
+      const res = await wx.cloud.callFunction({
+        name: 'adminCoupons',
+        data: { action: 'getPolicy', token: getToken() },
+      });
+      const r = res.result;
+      if (r && r.success && r.policy) {
+        this.setData({ policy: r.policy });
+      }
+    } catch (e) {
+      console.warn('读评价送券设置失败', e);
+    }
+  },
+
+  // 开关只改本地状态，要点「保存设置」才生效（和表单里的面额一起提交）
+  togglePolicy() {
+    this.setData({ 'policy.enabled': !this.data.policy.enabled });
+  },
+
+  onPolicyInput(e) {
+    const k = e.currentTarget.dataset.k;
+    this.setData({ [`policy.${k}`]: e.detail.value });
+  },
+
+  async savePolicy() {
+    if (this.data.policySaving) return;
+    const { policy } = this.data;
+    this.setData({ policySaving: true });
+    try {
+      const res = await wx.cloud.callFunction({
+        name: 'adminCoupons',
+        data: {
+          action: 'savePolicy',
+          enabled: policy.enabled,
+          amount: policy.amount,
+          days: policy.days,
+          token: getToken(),
+        },
+      });
+      const r = res.result;
+      if (r && r.success) {
+        wx.showToast({ title: r.message || '已保存', icon: 'success' });
+        if (r.policy) this.setData({ policy: r.policy });
+      } else if (r && r.code === 'UNAUTHORIZED') {
+        this.handleAuthFail();
+      } else {
+        showResult(r, '保存失败');
+      }
+    } catch (e) {
+      console.error(e);
+      wx.showToast({ title: '保存失败', icon: 'none' });
+    } finally {
+      this.setData({ policySaving: false });
+    }
+  },
+
   // ============ 列表 ============
   async loadList() {
     if (!this.data.isAdmin) return;
@@ -89,7 +155,11 @@ Page({
       const r = res.result;
       if (r && r.success) {
         const list = (r.coupons || []).map(c => this.decorate(c));
-        this.setData({ list, pendingCount: list.length });
+        this.setData({
+          list,
+          pendingCount: list.length,
+          grantedCount: Number(r.grantedCount) || 0,
+        });
       } else if (r && r.code === 'UNAUTHORIZED') {
         this.handleAuthFail();
       } else if (r) {

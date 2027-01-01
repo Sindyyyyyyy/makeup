@@ -13,6 +13,7 @@
 // 首次评价之后会给化妆师发一条订阅消息（模板 E），告诉她有人评价了。
 // 需要 config.json 里的 subscribeMessage.send 权限。
 const cloud = require('wx-server-sdk');
+const crypto = require('crypto');
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 
 const db = cloud.database();
@@ -156,6 +157,165 @@ const MSG = {
   },
 };
 
+// ============ 评价送券 ============
+// 顾客**第一次**评价某一单（prev 为空）时，如果「评价送券」功能开着，
+// 就送她一张统一面额的券。两个条件都要满足：
+//   ① 评价**这一刻**功能是开着的（她后来关了 → 就不送了）
+//   ② 这一单**化妆（服务）那天**，功能也是开着的
+// 条件②靠策略里的开关历史判断：取服务日期当天（含）之前的最后一次开关记录。
+//
+// 例：1月1日功能关着、有人化妆；1月5日功能打开、她才来评价 → 不送（服务那天是关的）。
+//     1月5日功能开着、有人化妆；1月10日功能关了、她才来评价 → 也不送（评价时是关的）。
+const POLICY_COLLECTION = 'couponPolicy';
+const POLICY_DOC_ID = 'review_reward';
+
+// 云函数运行时区不保证是东八区，统一按 UTC+8 算「今天」
+function beijingToday() {
+  const d = new Date(Date.now() + 8 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
+}
+
+// 日期加 n 天。构造和格式化用同一个时区，天数不会算歪。
+function addDays(s, n) {
+  const p = String(s || '').split('-').map(Number);
+  if (p.length !== 3 || !isFinite(p[0]) || !isFinite(p[1]) || !isFinite(p[2])) return '';
+  const d = new Date(p[0], p[1] - 1, p[2]);
+  d.setDate(d.getDate() + n);
+  const q = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${q(d.getMonth() + 1)}-${q(d.getDate())}`;
+}
+
+// 读策略（与 adminCoupons 的 readPolicy 是同一套，各抄一份）。
+// 集合/文档不存在 = 化妆师还没设置过 → 功能关着，不送。
+async function readReviewRewardPolicy() {
+  try {
+    const res = await db.collection(POLICY_COLLECTION).doc(POLICY_DOC_ID).get();
+    const d = (res && res.data) || null;
+    if (!d) return { enabled: false, amount: 0, days: 30, history: [] };
+    return {
+      enabled: !!d.enabled,
+      amount: Number(d.amount) || 0,
+      days: Number(d.days) || 30,
+      history: Array.isArray(d.history) ? d.history : [],
+    };
+  } catch (e) {
+    const text = String((e && (e.errMsg || e.message)) || '');
+    if (text.includes('-502005') || text.includes('-502003') || /not exist/i.test(text)) {
+      return { enabled: false, amount: 0, days: 30, history: [] };
+    }
+    throw e;
+  }
+}
+
+// 服务日期那天功能开没开：取服务日期当天（含）之前的最后一次开关记录。
+// 日期是 'YYYY-MM-DD' 字符串，字典序即时间序，直接比字符串就行。
+function wasOnDuring(policy, serviceDate) {
+  if (!policy || !serviceDate) return false;
+  const history = (policy.history || []).slice().sort((a, b) => (
+    a && b && a.date && b.date ? (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) : 0
+  ));
+  let state = false;
+  let seen = false;
+  for (const h of history) {
+    if (!h || !h.date) continue;
+    if (h.date > serviceDate) continue;   // 服务日期之后的开关，不算数
+    seen = true;
+    state = !!h.on;
+  }
+  return seen && state;
+}
+
+// ---- 券码生成（与 adminCoupons 的 randomCode 是同一套，各抄一份）----
+// 字符集剔除易混的 0/O/1/I/l：券码要顾客照着敲进去的。
+const CODE_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const CODE_LOWER = 'abcdefghijkmnpqrstuvwxyz';
+const CODE_DIGIT = '23456789';
+const CODE_ALPHABET = CODE_UPPER + CODE_LOWER + CODE_DIGIT;
+
+function randomCode() {
+  const pick = () => CODE_ALPHABET[crypto.randomInt(0, CODE_ALPHABET.length)];
+  let out = '';
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    out = '';
+    for (let i = 0; i < 10; i += 1) out += pick();
+    if (/[A-Z]/.test(out) && /[a-z]/.test(out) && /[0-9]/.test(out)) return out;
+  }
+  // 兜底（50 次都凑不齐三类字母的概率约 1e-13）：手工补齐三类，仍保持 10 位
+  const chars = out.split('');
+  if (!/[A-Z]/.test(out)) {
+    const i = chars.findIndex((c) => /[0-9]/.test(c));
+    chars[i < 0 ? 0 : i] = CODE_UPPER[crypto.randomInt(0, CODE_UPPER.length)];
+  }
+  if (!/[a-z]/.test(out)) {
+    const i = chars.findIndex((c) => /[A-Z]/.test(c));
+    chars[i < 0 ? 0 : i] = CODE_LOWER[crypto.randomInt(0, CODE_LOWER.length)];
+  }
+  if (!/[0-9]/.test(out)) {
+    const i = chars.findIndex((c) => /[a-zA-Z]/.test(c));
+    chars[i < 0 ? 0 : i] = CODE_DIGIT[crypto.randomInt(0, CODE_DIGIT.length)];
+  }
+  return chars.join('');
+}
+
+// 给顾客写一张券（直接到她名下：redeemed=true，不用输券码）。
+async function createRewardCoupon(amount, expireDate, openid) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const candidate = randomCode();
+    const id = candidate.toUpperCase();
+    let taken = false;
+    try {
+      const hit = await db.collection('coupons').doc(id).get();
+      taken = !!(hit && hit.data);
+    } catch (e) {
+      const text = String((e && (e.errMsg || e.message)) || '');
+      if (!(text.includes('-502003') || /not exist/i.test(text))) throw e;
+      taken = false;
+    }
+    if (taken) continue;
+    await db.collection('coupons').doc(id).set({
+      data: {
+        code: candidate,
+        amount,
+        expireDate,
+        active: true,
+        // 直接给她：不用输券码，redeemed 直接是 true
+        redeemed: true,
+        usedBy: openid,
+        usedTime: new Date(),
+        spent: false,
+        spentTime: null,
+        spentToken: '',
+        spentBooking: '',
+        source: 'review',   // 标记来源：后台统计「已送出多少张」用
+        createTime: db.serverDate(),
+      },
+    });
+    return candidate;
+  }
+  return null;
+}
+
+// 送券。**永远不抛**：评价已经存进库了，送券失败不该把一条成功的评价报成「保存失败」。
+async function grantReviewCoupon(openid, booking) {
+  try {
+    const policy = await readReviewRewardPolicy();
+    if (!policy.enabled) return null;                       // ① 评价时功能关着
+    if (!wasOnDuring(policy, booking && booking.date)) return null;  // ② 化妆那天也开着
+    const amount = Number(policy.amount) || 0;
+    if (amount <= 0) return null;
+    const days = Number(policy.days) > 0 ? Math.round(Number(policy.days)) : 30;
+    const expireDate = addDays(beijingToday(), days);
+    const code = await createRewardCoupon(amount, expireDate, openid);
+    if (!code) return null;
+    return { code, amount, expireDate };
+  } catch (e) {
+    console.warn('送评价优惠券失败', e && (e.message || e));
+    return null;
+  }
+}
+// ================================================================
+
 exports.main = async (event, context) => {
   const msg = MSG[normalizeLang(event && event.lang)];
   const openid = currentOpenid(context);
@@ -257,11 +417,22 @@ exports.main = async (event, context) => {
       }
     }
 
+    // 评价送券：只给**第一次**评价（prev 为空 = 这一单此前没有评价）。
+    // 改评价不送 —— 跟「评价通知只发一次」是同一个判断（prev）。
+    //
+    // 位置在 update() 之后：评价已经落库，送券只是附带的。
+    // grantReviewCoupon 内部永远不抛，送券失败绝不会把成功的评价报成「保存失败」。
+    let reward = null;
+    if (!prev) {
+      reward = await grantReviewCoupon(openid, doc);
+    }
+
     // 回传内容和星级：客户端要做的只是把本地那一条补上 review.content / review.rating，
     // 时间戳它用不上（后台那边是从库里原样读的），回传反而多一份要序列化的 Date。
     // rating 也回传：客户端要把它补进本地那条 review，否则关掉弹窗再打开
     // 星星又回到 0，看着像没保存上。
-    return { success: true, review: { content, rating } };
+    // reward 也回传：有评价奖励券时，客户端要把券码告诉顾客。
+    return { success: true, review: { content, rating }, reward };
   } catch (err) {
     const text = [err && err.errMsg, err && err.message].filter(Boolean).join(' | ');
     // 文档不存在：不是错误

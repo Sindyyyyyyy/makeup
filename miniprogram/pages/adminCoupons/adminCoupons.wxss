@@ -31,6 +31,44 @@
   padding: 40rpx 0;
 }
 
+/* ============ 评价送券策略 ============ */
+.policy-card {
+  background: linear-gradient(135deg, #FFF6F9 0%, #FFFFFF 100%);
+  border: 2rpx solid #FFE0E8;
+}
+.policy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  margin-bottom: 18rpx;
+}
+.policy-row .field-label {
+  margin-bottom: 0;
+  flex: 1;
+  min-width: 0;
+}
+/* 开关（照 adminCosmetics 的 .toggle 样式） */
+.toggle {
+  flex-shrink: 0;
+  font-size: 24rpx;
+  color: #999;
+  background: #F8F8F8;
+  border-radius: 999rpx;
+  padding: 10rpx 24rpx;
+}
+.toggle.on {
+  background: linear-gradient(135deg, #C95B7C 0%, #E895A8 100%);
+  color: #FFFFFF;
+  font-weight: 500;
+}
+.policy-stat {
+  font-size: 22rpx;
+  color: #B89C8A;
+  margin-top: 16rpx;
+  text-align: center;
+}
+
 /* ============ 待领取概览 ============ */
 .summary {
   display: flex;

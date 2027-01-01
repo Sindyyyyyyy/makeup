@@ -164,6 +164,9 @@ const DICT = {
       reviewUpdateSubmit: '保存修改',
       reviewSubmitted: '评价已提交',
       reviewUpdated: '评价已更新',
+      // 评价送券：首次评价拿到券时的弹窗
+      reviewRewardTitle: '评价成功 🎉',
+      reviewRewardContent: '送你一张 {amount} 元优惠券，券码 {code}。在个人中心 →「优惠券」里就能看到和使用。',
     },
     profile: {
       myProfile: '我的资料',
@@ -380,6 +383,9 @@ const DICT = {
       reviewUpdateSubmit: 'Save Changes',
       reviewSubmitted: 'Review submitted',
       reviewUpdated: 'Review updated',
+      // 评价送券：首次评价拿到券时的弹窗
+      reviewRewardTitle: 'Thanks for your review 🎉',
+      reviewRewardContent: 'Here is a {amount} coupon for you. Code: {code}. You can find and use it under Profile → Coupons.',
     },
     profile: {
       myProfile: 'My Profile',

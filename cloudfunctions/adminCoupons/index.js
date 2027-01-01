@@ -24,6 +24,24 @@ const COLLECTION = 'coupons';
 const MAX_AMOUNT = 99999;
 const CODE_LEN = 10;
 
+// ============ 评价送券策略 ============
+// 一篇文档 '_id=review_reward'（集合 couponPolicy）：
+//   enabled   现在开没开 —— 评价**那一刻**的状态关了就不送
+//   amount    统一面额（元）—— 所有人一样，不搞抽奖
+//   days      券的有效期（天）
+//   history   每次开关都记一笔 {date, on} —— 用来判断「某一单化妆那天功能开没开」
+//   updateTime
+//
+// 为什么要有 history：规则是「送券功能打开**后的化妆**才给送」。
+// 只看当前开关，1月1日（关着）化的妆、1月5日（开着）才评价，会被误送；
+// 有了 history 就能按**服务日期**回看那天的开关状态。
+const POLICY_COLLECTION = 'couponPolicy';
+const POLICY_DOC_ID = 'review_reward';
+const MAX_POLICY_DAYS = 3650;
+const MAX_HISTORY = 50;
+// 策略还没设置过时用的默认值（功能默认是**关**的）
+const DEFAULT_POLICY = { enabled: false, amount: 10, days: 30, history: [] };
+
 // ============ 管理令牌校验（与 adminLogin 签发逻辑保持一致）============
 const TOKEN_SECRET = process.env.TOKEN_SECRET || 'makeup-miniprogram-token-secret-v1';
 
@@ -174,6 +192,74 @@ async function listAllCoupons() {
   return out;
 }
 
+// ============ 评价送券策略 ============
+// 读策略。集合/文档不存在 = 化妆师还没设置过 → 返回默认（功能关着）。
+async function readPolicy() {
+  try {
+    const res = await db.collection(POLICY_COLLECTION).doc(POLICY_DOC_ID).get();
+    const d = (res && res.data) || null;
+    if (!d) return { ...DEFAULT_POLICY };
+    return {
+      enabled: !!d.enabled,
+      amount: Number(d.amount) || 0,
+      days: Number(d.days) || DEFAULT_POLICY.days,
+      history: Array.isArray(d.history) ? d.history : [],
+      createTime: d.createTime || null,
+    };
+  } catch (e) {
+    const text = String((e && (e.errMsg || e.message)) || '');
+    // 集合/文档不存在 = 还没设置过，属于正常情况
+    if (text.includes('-502005') || text.includes('-502003') || /not exist/i.test(text)) {
+      return { ...DEFAULT_POLICY };
+    }
+    console.warn('读评价送券策略失败', e && e.message);
+    return { ...DEFAULT_POLICY };
+  }
+}
+
+// 有效期（天）：1 ~ MAX_POLICY_DAYS 的整数
+function parseDays(v) {
+  const n = Number(String(v == null ? '' : v).trim());
+  if (!isFinite(n) || isNaN(n) || Math.floor(n) !== n || n < 1 || n > MAX_POLICY_DAYS) {
+    return { error: `有效期必须是 1 ~ ${MAX_POLICY_DAYS} 之间的天数` };
+  }
+  return { days: n };
+}
+
+// 保存策略：开关 + 面额 + 有效期。
+// **只有开关状态变了才往 history 里记一笔** —— 只改面额不该污染开关历史
+// （历史是用来回看「某天开没开」的）。
+async function savePolicy(event) {
+  const enabled = !!event.enabled;
+  const amount = parseAmount(event.amount);
+  if (amount.error) return { success: false, message: amount.error };
+  const days = parseDays(event.days);
+  if (days.error) return { success: false, message: days.error };
+
+  const prev = await readPolicy();
+  const history = Array.isArray(prev.history) ? prev.history.slice() : [];
+  if (prev.enabled !== enabled) {
+    history.push({ date: beijingToday(), on: enabled, at: Date.now() });
+    // 只留最近 MAX_HISTORY 条，够回看很久了
+    while (history.length > MAX_HISTORY) history.shift();
+  }
+
+  const policy = {
+    enabled,
+    amount: amount.amount,
+    days: days.days,
+    history,
+    createTime: prev.createTime || db.serverDate(),
+    updateTime: db.serverDate(),
+  };
+  await db.collection(POLICY_COLLECTION).doc(POLICY_DOC_ID).set({ data: policy });
+  return {
+    success: true,
+    message: '已保存',
+    policy: { enabled, amount: policy.amount, days: policy.days },
+  };
+}
+
 exports.main = async (event) => {
   if (!verifyAdmin(event)) {
     return { success: false, message: '权限验证失败，请重新登录', code: 'UNAUTHORIZED' };
@@ -203,7 +289,22 @@ exports.main = async (event) => {
         // 新生成的排在前面。createTime 是 db.serverDate()，回包是 Date 对象
         .sort((a, b) => createMs(b) - createMs(a))
         .map(toCouponDoc);
-      return { success: true, coupons };
+      // 已经送出去多少张评价奖励券（统计用，不进列表：那些券已经到顾客手里了）
+      const grantedCount = all.filter((d) => d && d.source === 'review').length;
+      return { success: true, coupons, grantedCount };
+    }
+
+    // ===== 评价送券策略 =====
+    if (action === 'getPolicy') {
+      const p = await readPolicy();
+      return {
+        success: true,
+        policy: { enabled: p.enabled, amount: p.amount, days: p.days },
+      };
+    }
+
+    if (action === 'savePolicy') {
+      return await savePolicy(event);
     }
 
     // ===== 生成一张券 =====
